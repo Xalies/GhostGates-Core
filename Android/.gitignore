@@ -1,0 +1,16 @@
+.gradle/
+.idea/
+.kotlin/
+*.iml
+build/
+app/build/
+app/src/main/assets/
+local.properties
+*.apk
+*.aab
+
+# Signing keys (never share)
+*.jks
+*.keystore
+keystore.properties
+google-services.json

@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#10100f">
+  <title>GhostGates PC</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <div id="app">
+    <header class="app-header">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>GhostGates</span><small>FPV</small></div>
+      <nav class="workspace-nav" aria-label="Workspace">
+        <button type="button" id="btn-editor" data-workspace="track" aria-controls="panel-track" aria-pressed="true">Design</button>
+        <button type="button" data-workspace="flight" aria-controls="panel-flight" aria-pressed="false">Test fly</button>
+        <button type="button" data-workspace="share" aria-controls="panel-share" aria-pressed="false">Sync with phone</button>
+        <span class="nav-gap" aria-hidden="true"></span>
+        <button type="button" data-workspace="controls" aria-controls="panel-controls" aria-pressed="false">Controls</button>
+      </nav>
+      <span class="header-spacer" aria-hidden="true"></span>
+    </header>
+
+    <main class="workspace">
+      <section class="stage" aria-labelledby="stage-title">
+        <div class="stage-toolbar">
+          <div>
+            <h1 id="stage-title">Track editor</h1>
+            <p id="stage-caption">Practice field</p>
+          </div>
+          <div class="camera-buttons" role="group" aria-label="Camera view">
+            <button type="button" id="btn-fpv" aria-pressed="true" title="FPV camera (1)">FPV <kbd>1</kbd></button>
+            <button type="button" id="btn-chase" aria-pressed="false" title="Chase camera (2)">Chase <kbd>2</kbd></button>
+          </div>
+        </div>
+
+        <div id="viewport">
+          <div id="live-view" hidden>
+            <img id="live-image" alt="DJI Goggles 3 live view" hidden>
+            <div class="live-bar">
+              <div><strong>Goggles to PC</strong><p id="live-status" role="status">Waiting for a frame…</p></div>
+              <button type="button" id="live-close" class="btn btn-command">Close live view</button>
+            </div>
+          </div>
+          <button type="button" id="pc-display-exit" class="btn btn-command" hidden>Exit fullscreen</button>
+          <button type="button" id="stream-indicator" class="btn btn-command" hidden><span class="status-dot"></span> Stop goggles stream</button>
+          <div id="placement-guide" hidden><span class="status-dot"></span> <span id="placement-text">Place a gate on the grid</span></div>
+          <p id="editor-status" role="status" hidden></p>
+          <div id="map-attribution" hidden></div>
+          <div id="hud">
+            <div id="hud-top" class="flight-state">
+              <span class="status-dot"></span><span id="flight-mode-label"></span>
+              <span id="pause-indicator" hidden>Paused</span>
+            </div>
+            <div id="hud-centre"><div id="msg"></div><div id="timer"></div><div id="sub"></div></div>
+            <div id="crosshair" aria-hidden="true"></div>
+            <div id="hud-bottom"><div id="laps"></div></div>
+            <div id="results" role="status"></div>
+            <div class="telemetry">
+              <div><span class="metric-label">Speed</span><span class="metric"><span id="speed">0</span> <small>km/h</small></span></div>
+              <div><span class="metric-label">Altitude</span><span class="metric"><span id="alt">0</span> <small>ft</small></span></div>
+              <div><span class="metric-label">Course</span><span class="metric metric-course" id="next-gate">—</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-footer">
+          <span id="stage-hint">Click the viewport to fly with the mouse</span>
+          <button type="button" class="text-btn" id="btn-help">Keyboard shortcuts</button>
+        </div>
+      </section>
+
+      <aside id="sidebar" aria-label="Workspace controls">
+        <section id="panel-flight" class="workspace-panel" data-panel="flight" aria-labelledby="flight-title" hidden>
+          <div class="panel-heading">
+            <h2 id="flight-title">Test fly</h2>
+            <p>A quick check of the layout.</p>
+          </div>
+          <div class="tool-section" id="flight-empty" hidden>
+            <p class="panel-note">There are no gates yet.</p>
+            <button type="button" class="btn btn-command" data-workspace="track">Design the track</button>
+          </div>
+          <div class="tool-section session-actions">
+            <button type="button" id="btn-start" class="btn btn-primary">Start flying</button>
+            <button type="button" id="btn-reset" class="btn btn-command">Back to the start</button>
+            <p id="lap-status" class="panel-note" role="status"></p>
+          </div>
+          <div id="goggles-stream" class="tool-section">
+            <div id="goggles-tools" hidden>
+              <p id="goggles-status" class="panel-note" role="status">Looking for your goggles…</p>
+            </div>
+            <p id="goggles-browser-note" class="panel-note browser-note">Open the desktop app for USB goggles controls and video streaming.</p>
+            <div id="goggles-video-out" hidden>
+              <div id="stream-tools" hidden>
+                <button type="button" id="stream-button" class="btn btn-primary" disabled>Stream to goggles</button>
+                <!-- head tracking is set aside for now; the code behind it stays (desktop.ts, main.ts updateCamera) -->
+                <div class="button-row headtrack-row" hidden>
+                  <label class="check-label"><input id="stream-headtrack" type="checkbox" disabled> Head tracking</label>
+                  <button type="button" id="stream-recenter" class="text-btn" disabled>Recenter</button>
+                </div>
+              </div>
+              <p id="pc-display-status" class="panel-note" role="status"></p>
+            </div>
+          </div>
+        </section>
+
+        <section id="panel-share" class="workspace-panel" data-panel="share" aria-labelledby="share-title" hidden>
+          <div class="panel-heading">
+            <h2 id="share-title">Sync with phone</h2>
+          </div>
+          <div id="share-card" class="share-card" data-state="off" role="status">
+            <span class="status-dot"></span>
+            <div><strong id="share-state"></strong><p id="share-detail"></p></div>
+          </div>
+          <div id="share-steps" hidden>
+            <p>On the phone, open <strong>Courses</strong> and tap <strong>Sync with PC</strong>.</p>
+            <p class="panel-note">Same Wi-Fi needed. If it asks for the PC address: <strong id="share-address"></strong></p>
+          </div>
+          <ul id="share-courses" class="share-courses" aria-label="Courses to sync"></ul>
+          <button type="button" id="btn-share-undo" class="text-btn" title="Bring back what the last sync changed or deleted on this PC" hidden>Undo sync</button>
+          <details id="share-file" class="tool-section">
+            <summary>Use a file instead</summary>
+            <p class="panel-note">Save the course in the editor, then open it on the phone.</p>
+            <button type="button" id="btn-save" class="btn btn-command">Save file</button>
+          </details>
+        </section>
+
+        <section id="panel-track" class="workspace-panel" data-panel="track" aria-label="Course setup">
+          <div id="course-library">
+            <div class="course-row">
+              <select class="select" id="course-select" aria-label="Course"></select>
+              <details id="course-menu" class="menu">
+                <summary class="btn btn-command" aria-label="Course menu" title="Course menu"><span aria-hidden="true">⋯</span></summary>
+                <div class="menu-items">
+                  <button type="button" id="btn-course-new">New course</button>
+                  <button type="button" id="btn-load">Open a file…</button>
+                  <button type="button" id="btn-course-rename">Rename</button>
+                  <button type="button" id="btn-course-copy">Duplicate</button>
+                  <hr>
+                  <button type="button" id="btn-aim-all">Face all gates along the course</button>
+                  <button type="button" id="btn-clear-gates" class="btn-danger">Remove all gates</button>
+                  <button type="button" id="btn-course-delete" class="btn-danger">Delete course</button>
+                </div>
+              </details>
+            </div>
+            <label class="panel-field" id="course-title-row" hidden>Name<input class="select" id="course-title" type="text" maxlength="40"></label>
+          </div>
+          <div class="tool-section">
+            <div class="section-heading"><h3>Gates <span id="course-length" class="heading-note"></span></h3><button type="button" id="btn-undo" class="text-btn" disabled>Undo</button></div>
+            <ol id="course-gates" class="gate-list" aria-label="Course gates"></ol>
+            <p id="course-empty" class="panel-note" hidden>Click the grid to place the first gate.</p>
+          </div>
+          <div id="editor-tools" class="tool-section" hidden>
+            <div class="section-heading"><h3 id="gate-panel-title">New gate</h3><button type="button" id="btn-gate-done" class="text-btn" hidden>Done</button></div>
+            <div class="segmented two" id="gate-shape" role="group" aria-label="Gate shape">
+              <button type="button" data-gate-shape="square" aria-pressed="true">Square gate</button>
+              <button type="button" data-gate-shape="ring" aria-pressed="false">Ring</button>
+            </div>
+            <div class="editor-fields">
+              <label>Height (m)<input class="select" id="gate-height" type="number" min="0.5" max="60" step="any" value="10" required></label>
+              <label><span id="gate-size-label">Size (m)</span><input class="select" id="gate-size" type="number" min="1.1" max="29.9" step="any" value="4" required></label>
+              <label>Heading (°)<input class="select" id="gate-heading" type="number" min="-360" max="360" step="any" value="0" required></label>
+              <label class="check-label" id="auto-heading-row"><input type="checkbox" id="gate-auto-heading" checked> Face along the course</label>
+              <button type="button" id="btn-gate-aim" class="btn btn-command">Face along course</button>
+              <label id="field-north" hidden>North (m)<input class="select" id="gate-north" type="number" min="-200" max="200" step="any" required></label>
+              <label id="field-east" hidden>East (m)<input class="select" id="gate-east" type="number" min="-200" max="200" step="any" required></label>
+            </div>
+            <div class="color-row" role="group" aria-label="Gate colour">
+              <div class="color-heading"><span id="gate-color-name">Green</span><button type="button" id="btn-gate-color-all" class="text-btn">Use for every gate</button></div>
+              <div id="gate-colors" class="swatches"></div>
+            </div>
+            <div id="gate-actions" hidden>
+              <div class="order-row" role="group" aria-label="Gate order">
+                <span>Gate order</span>
+                <button type="button" id="btn-gate-earlier" class="btn btn-command" title="Fly this gate earlier"><span aria-hidden="true">↑</span> Up</button>
+                <button type="button" id="btn-gate-later" class="btn btn-command" title="Fly this gate later"><span aria-hidden="true">↓</span> Down</button>
+              </div>
+              <button type="button" id="btn-gate-delete" class="text-btn btn-danger">Delete gate</button>
+            </div>
+          </div>
+          <details class="tool-section" id="map-tools" open>
+            <summary>Map <span id="map-summary" class="heading-note"></span></summary>
+            <form id="map-search-form" class="search-row">
+              <input class="select" id="map-search" type="search" placeholder="Place, postcode or coordinates" aria-label="Find a place" autocomplete="off">
+              <button type="submit" class="btn btn-command">Find</button>
+            </form>
+            <ol id="map-results" class="map-results" aria-label="Places found" hidden></ol>
+            <div id="map-located" hidden>
+              <div class="segmented" role="group" aria-label="Map backdrop">
+                <button type="button" data-map-source="esri" aria-pressed="true">Satellite</button>
+                <button type="button" data-map-source="osm" aria-pressed="false">Street map</button>
+                <button type="button" data-map-source="off" aria-pressed="false">Off</button>
+              </div>
+              <div class="segmented two" id="course-kind" role="group" aria-label="Where the goggles put the gates">
+                <button type="button" data-course-kind="gps" aria-pressed="false">GPS course</button>
+                <button type="button" data-course-kind="free" aria-pressed="true">From Home Point</button>
+              </div>
+              <p id="map-mode-note" class="panel-note"></p>
+              <div class="button-row">
+                <button type="button" id="btn-map-home" class="text-btn">Move the Home Point</button>
+                <button type="button" id="btn-map-clear" class="text-btn">Remove map</button>
+              </div>
+            </div>
+            <p id="map-status" class="panel-note" role="status"></p>
+          </details>
+        </section>
+
+        <!-- set aside for now, code kept: goggles live view on the PC, goggles run controls, fullscreen monitor -->
+        <div id="goggles-extras" hidden>
+          <section id="goggles-video-in" class="tool-section" hidden>
+            <h3>Goggles to PC</h3>
+            <p class="panel-note">Watch what the pilot sees.</p>
+            <button type="button" id="goggles-live" class="btn btn-command" disabled>Open live view</button>
+          </section>
+          <details id="goggles-run-tools" class="tool-section" hidden>
+            <summary>Goggles run controls</summary>
+            <div class="panel-tools">
+              <label class="panel-field">Mode<select id="goggles-mode" class="select">
+                <option value="free">Free flight</option><option value="train">Training</option><option value="race">Race</option>
+                <option value="rings">Rings</option>
+              </select></label>
+              <div class="button-row">
+                <button type="button" class="btn btn-command" data-goggles-action="setMode" disabled>Set mode</button>
+                <button type="button" class="btn btn-command" data-goggles-action="start" disabled>Start run</button>
+                <button type="button" class="btn btn-command" data-goggles-action="abort" disabled>Abort run</button>
+                <button type="button" class="btn btn-command" data-goggles-action="dropHere" disabled>Drop here</button>
+                <button type="button" class="btn btn-command" data-goggles-action="dropAhead" disabled>Drop 15 m</button>
+              </div>
+            </div>
+          </details>
+          <details id="monitor-tools" class="tool-section">
+            <summary>Fullscreen monitor</summary>
+            <div class="panel-tools">
+              <label id="pc-display-field" class="panel-field" hidden>Monitor<select id="pc-display-monitor" class="select"></select></label>
+              <button type="button" id="pc-display-start" class="btn btn-command">Fullscreen FPV</button>
+              <p id="monitor-status" class="panel-note" role="status"></p>
+            </div>
+          </details>
+        </div>
+
+        <section id="panel-controls" class="workspace-panel" data-panel="controls" aria-labelledby="controls-title" hidden>
+          <div class="panel-heading">
+            <h2 id="controls-title">Flight controls</h2>
+            <p id="controller-status" role="status">Press a controller button to connect.</p>
+          </div>
+          <details id="controller-panel" class="tool-section" open>
+            <summary>Flight handling</summary>
+            <div class="panel-tools">
+              <label class="panel-field">Flight mode
+                <select id="flight-handling" class="select">
+                  <option value="auto">Auto · Acro on controller</option>
+                  <option value="acro">Acro · Rate control</option>
+                  <option value="angle">Angle · Self-leveling</option>
+                </select>
+              </label>
+              <div class="editor-fields">
+                <label>Left dead zone (%)<input id="controller-left-deadzone" class="select" type="number" min="0" max="50" step="1" value="15"></label>
+                <label>Right dead zone (%)<input id="controller-right-deadzone" class="select" type="number" min="0" max="50" step="1" value="22"></label>
+              </div>
+              <label class="check-label"><input id="controller-invert-pitch" type="checkbox"> Invert pitch</label>
+              <div class="controller-meters">
+                <label>Throttle <span class="axis-track"><meter id="controller-throttle" min="-100" max="100" value="0"></meter></span></label>
+                <label>Yaw <span class="axis-track"><meter id="controller-yaw" min="-100" max="100" value="0"></meter></span></label>
+                <label>Pitch <span class="axis-track"><meter id="controller-pitch" min="-100" max="100" value="0"></meter></span></label>
+                <label>Roll <span class="axis-track"><meter id="controller-roll" min="-100" max="100" value="0"></meter></span></label>
+              </div>
+            </div>
+          </details>
+        </section>
+
+      </aside>
+    </main>
+  </div>
+  <dialog id="keys-dialog" aria-labelledby="keys-title">
+    <form method="dialog" class="section-heading"><h2 id="keys-title">Keyboard shortcuts</h2><button class="text-btn">Close</button></form>
+    <div id="keys-editor" class="shortcuts">
+      <div>
+        <h3>Gate</h3>
+        <div class="quick-row"><span>Move</span><span><kbd>←</kbd> <kbd>↑</kbd> <kbd>↓</kbd> <kbd>→</kbd></span></div>
+        <div class="quick-row"><span>Height</span><span><kbd>R</kbd> <kbd>F</kbd> or <kbd>Shift</kbd>+drag</span></div>
+        <div class="quick-row"><span>Turn</span><span><kbd>Z</kbd> <kbd>X</kbd></span></div>
+        <div class="quick-row"><span>Square or ring</span><kbd>G</kbd></div>
+        <div class="quick-row"><span>Previous, next gate</span><span><kbd>[</kbd> <kbd>]</kbd></span></div>
+        <div class="quick-row"><span>Delete</span><kbd>Del</kbd></div>
+        <div class="quick-row"><span>Undo</span><span><kbd>Ctrl</kbd>+<kbd>Z</kbd></span></div>
+        <p class="panel-note">Shift makes smaller steps. With no gate selected, the keys set up the next gate.</p>
+      </div>
+      <div>
+        <h3>View</h3>
+        <div class="quick-row"><span>Move around</span><span>Right-drag</span></div>
+        <div class="quick-row"><span>Tilt and turn</span><span><kbd>Shift</kbd>+right-drag</span></div>
+        <div class="quick-row"><span>Rotate</span><span><kbd>Q</kbd> <kbd>E</kbd></span></div>
+        <div class="quick-row"><span>Zoom</span><span>Scroll</span></div>
+        <div class="quick-row"><span>Top view, north up</span><kbd>T</kbd></div>
+        <div class="quick-row"><span>Back to the course</span><kbd>H</kbd></div>
+        <p class="panel-note">If the course is laid out from a Home Point, dragging the ground or the arrow keys slide the map under it, and dragging the yellow ring moves the spot.</p>
+      </div>
+    </div>
+    <div id="keys-flight" class="shortcuts">
+      <div>
+        <h3>Keyboard</h3>
+        <div class="quick-row"><span>Throttle, yaw</span><span><kbd>W</kbd> <kbd>S</kbd> <kbd>A</kbd> <kbd>D</kbd></span></div>
+        <div class="quick-row"><span>Pitch, roll</span><span><kbd>I</kbd> <kbd>K</kbd> <kbd>J</kbd> <kbd>L</kbd></span></div>
+        <div class="quick-row"><span>Back to the start</span><kbd>Backspace</kbd></div>
+        <div class="quick-row"><span>FPV, chase camera</span><span><kbd>1</kbd> <kbd>2</kbd></span></div>
+        <div class="quick-row"><span>Pause</span><kbd>Esc</kbd></div>
+      </div>
+      <div>
+        <h3>Gamepad</h3>
+        <div class="quick-row"><span>Throttle, yaw</span><span>Left stick</span></div>
+        <div class="quick-row"><span>Pitch, roll</span><span>Right stick</span></div>
+        <div class="quick-row"><span>Back to the start</span><kbd>B</kbd></div>
+        <div class="quick-row"><span>Camera</span><kbd>Y</kbd></div>
+        <div class="quick-row"><span>Pause</span><kbd>Start</kbd></div>
+        <div class="quick-row"><span>Leave fullscreen</span><kbd>Back</kbd></div>
+        <p class="panel-note">The Steam right trackpad takes over when the right stick is centred.</p>
+      </div>
+    </div>
+  </dialog>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.GhostGates" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/text_primary</item>
+        <item name="colorPrimaryContainer">@color/bg_card</item>
+        <item name="colorOnPrimary">@color/bg_dark</item>
+        <item name="colorSecondary">@color/accent_blue</item>
+        <item name="colorSecondaryContainer">@color/bg_card</item>
+        <item name="colorOnSecondaryContainer">@color/text_primary</item>
+        <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <!-- messages at the bottom (Snackbar) -->
+        <item name="colorSurfaceInverse">@color/bg_card</item>
+        <item name="colorOnSurfaceInverse">@color/text_primary</item>
+        <item name="colorPrimaryInverse">@color/hold_amber</item>
+        <item name="colorError">@color/accent_red</item>
+        <item name="android:windowBackground">@color/bg_dark</item>
+        <item name="android:statusBarColor">@color/bg_dark</item>
+        <item name="android:navigationBarColor">@color/bg_dark</item>
+    </style>
+
+    <style name="Widget.GhostGates.Button.Primary" parent="Widget.Material3.Button">
+        <item name="backgroundTint">@color/session_primary_bg</item>
+        <item name="android:textColor">@color/session_primary_text</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="cornerRadius">10dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+    </style>
+
+    <style name="Widget.GhostGates.Button.Danger" parent="Widget.Material3.Button">
+        <item name="backgroundTint">@color/accent_red</item>
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:textSize">14sp</item>
+        <item name="cornerRadius">12dp</item>
+    </style>
+
+    <style name="Widget.GhostGates.Button.Command" parent="Widget.Material3.Button.TonalButton">
+        <item name="backgroundTint">@color/session_command_bg</item>
+        <item name="android:textColor">@color/session_command_text</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">10dp</item>
+        <item name="android:paddingEnd">10dp</item>
+        <item name="cornerRadius">8dp</item>
+    </style>
+
+    <style name="Widget.GhostGates.IconButton" parent="">
+        <item name="android:layout_width">48dp</item>
+        <item name="android:layout_height">48dp</item>
+        <item name="android:background">?attr/selectableItemBackgroundBorderless</item>
+        <item name="android:scaleType">center</item>
+        <item name="android:clickable">true</item>
+        <item name="android:focusable">true</item>
+    </style>
+
+    <style name="Widget.GhostGates.Chip.Mode" parent="Widget.Material3.Chip.Filter">
+        <item name="chipBackgroundColor">@color/mode_chip_bg</item>
+        <item name="android:textColor">@color/mode_chip_text</item>
+        <item name="chipStrokeWidth">0dp</item>
+        <item name="checkedIconVisible">false</item>
+        <item name="android:textSize">14sp</item>
+        <item name="chipMinHeight">40dp</item>
+    </style>
+
+    <style name="Widget.GhostGates.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">@color/bg_card</item>
+        <item name="cardCornerRadius">14dp</item>
+    </style>
+
+    <style name="TextAppearance.GhostGates.Section" parent="TextAppearance.Material3.LabelMedium">
+        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="TextAppearance.GhostGates.Body" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+</resources>

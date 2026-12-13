@@ -1,0 +1,31 @@
+{
+  "name": "ghostgates-pc",
+  "version": "0.3.13",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.js",
+  "description": "GhostGates PC companion: 3D practice environment, track editor, and goggles control",
+  "author": "GhostGates contributors",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "setup:steam": "powershell -NoProfile -File electron/install-sdl.ps1",
+    "setup:goggles": "pwsh -NoProfile -File ../Goggles/build.ps1 -CaptureOnly",
+    "electron": "npm run build && electron .",
+    "electron:dev": "node electron/dev.js",
+    "package:win": "npm run setup:steam -- -Architecture x64 && npm run build && electron-builder --win --x64 --publish never"
+  },
+  "dependencies": {
+    "koffi": "^3.4.1",
+    "three": "^0.172.0",
+    "usb": "^3.3.1"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "electron": "^45.6.1",
+    "electron-builder": "26.18.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

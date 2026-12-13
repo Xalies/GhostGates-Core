@@ -1,0 +1,11 @@
+# GhostGates Core PC: the same build as electron-builder.yml under its own name and app id, so it installs next to the
+# full app. build.ps1 and the release workflow use it when the add-ons (src/addons, electron/addons) are not there.
+extends: electron-builder.yml
+appId: com.xalies.ghostgates.core.pc
+productName: GhostGates Core PC
+win:
+  executableName: GhostGates-Core-PC
+nsis:
+  artifactName: GhostGates-Core-PC-Setup-${version}-${arch}.${ext}
+portable:
+  artifactName: GhostGates-Core-PC-Portable-${version}-${arch}.${ext}

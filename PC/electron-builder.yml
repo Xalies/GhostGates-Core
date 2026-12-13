@@ -1,0 +1,44 @@
+# GhostGates Core PC (no electron/addons or src/addons): electron-builder.core.yml, which names it apart
+appId: com.xalies.ghostgates.pc
+productName: GhostGates PC
+directories:
+  output: release
+npmRebuild: false
+files:
+  - dist/**/*
+  - electron/*.js
+  - electron/addons/**/*.js
+  - electron/preload.cjs
+  - '!electron/dev.js'
+extraResources:
+  - from: electron/vendor
+    to: sdl
+    filter:
+      - SDL3.dll
+      - LICENSE.txt
+  # goggles programs the app pushes over adb: streaming (g3display) and the capture for the PC (g3cap-pc),
+  # built by ../Goggles/build.ps1 -CaptureOnly (npm run setup:goggles)
+  - from: ../Goggles/out
+    to: goggles
+    filter:
+      - g3display
+      - g3cap-pc
+  - from: ../LICENSE
+    to: LICENSE.txt
+  - from: ../LICENSE-MIT-g3ar.txt
+    to: LICENSE-MIT-g3ar.txt
+win:
+  executableName: GhostGates-PC
+  icon: build/icon.ico
+  target:
+    - nsis
+    - portable
+nsis:
+  artifactName: GhostGates-PC-Setup-${version}-${arch}.${ext}
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+portable:
+  artifactName: GhostGates-PC-Portable-${version}-${arch}.${ext}

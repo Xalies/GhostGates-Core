@@ -1,0 +1,173 @@
+# Builds the PC app (Windows installer + portable) and the Android app (with the goggles programs inside),
+# and publishes them as a GitHub release tagged v<version>, each file attached on its own. Without the add-on folders
+# (as in Xalies/GhostGates-Core, where core-export.yml puts the code) everything is built as GhostGates Core.
+#   - Actions > Release > Run workflow: the version is the one typed in, else PC/package.json's; the tag
+#     v<version> is made on the commit that was built.
+#   - or push a tag v1.2.3: builds and releases that version.
+# Running it again for a version that already has a release replaces that release's files.
+# The goggles programs link DJI's display libraries, which cannot be in the repo: CI links them against
+# stand-ins with the same names (Goggles/tools/make_stub_libs.ps1); the goggles load the real ones.
+# Android release signing uses these repository secrets (Settings > Secrets and variables > Actions):
+#   ANDROID_KEYSTORE_BASE64 (the .jks file, base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+#   ANDROID_KEY_PASSWORD. Without them the APK is signed with a throwaway debug key (see the release notes).
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, e.g. 0.3.0 (empty: the PC app version in PC/package.json)'
+        required: false
+        default: ''
+      draft:
+        description: 'Make a draft release (publish it yourself on GitHub)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # create the tag and the release
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      NDK_VERSION: 30.0.16248370
+      CMAKE_VERSION: 3.22.1
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false' # no Windows code signing certificate
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: version
+        run: |
+          if ('${{ github.ref_type }}' -eq 'tag') {
+            $v = '${{ github.ref_name }}'
+          } else {
+            $v = '${{ inputs.version }}'.Trim()
+            if (-not $v) { $v = (Get-Content PC/package.json -Raw | ConvertFrom-Json).version }
+          }
+          $v = $v -replace '^v', ''
+          if ($v -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "version '$v' is not major.minor.patch (e.g. 0.3.0)" }
+          if ([int]$Matches[2] -gt 99 -or [int]$Matches[3] -gt 99) { throw "minor and patch must be 0-99 (Android versionCode)" }
+          $code = [int]$Matches[1] * 10000 + [int]$Matches[2] * 100 + [int]$Matches[3]
+          # GhostGates Core: built without the add-ons (src/addons in each app), under its own names
+          $core = -not (Test-Path Android/app/src/addons) -and -not (Test-Path PC/src/addons) -and -not (Test-Path Goggles/src/addons)
+          $product = if ($core) { 'GhostGates Core' } else { 'GhostGates' }
+          "core=$($core.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+          "product=$product" >> $env:GITHUB_OUTPUT
+          "file=$($product -replace ' ', '-')" >> $env:GITHUB_OUTPUT
+          "name=$v" >> $env:GITHUB_OUTPUT
+          "code=$code" >> $env:GITHUB_OUTPUT
+          "tag=v$v" >> $env:GITHUB_OUTPUT
+          Write-Host "$product $v, tag v$v (Android versionCode $code)"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: PC/package-lock.json
+
+      - name: Android NDK and CMake
+        run: |
+          $sdk = $env:ANDROID_SDK_ROOT
+          $sdkmanager = Join-Path $sdk 'cmdline-tools\latest\bin\sdkmanager.bat'
+          "y`n" * 20 | & $sdkmanager --licenses | Out-Null
+          & $sdkmanager --install "ndk;$env:NDK_VERSION" "cmake;$env:CMAKE_VERSION" | Select-Object -Last 3
+          "GHOSTGATES_NDK=$sdk\ndk\$env:NDK_VERSION" >> $env:GITHUB_ENV
+
+      - name: Goggles programs
+        run: |
+          # libjpeg-turbo from source; DJI's two libraries as link-only stand-ins
+          ./Goggles/tools/fetch_deps.ps1 -SkipLibs
+          ./Goggles/tools/make_stub_libs.ps1
+          ./Goggles/build.ps1                # ghostgates, hooks, scripts, g3cap, g3display (for the Android app)
+          ./Goggles/build.ps1 -CaptureOnly   # g3cap-pc (for the PC app)
+          Get-ChildItem Goggles/out | Format-Table Name, Length
+
+      - name: Android app
+        working-directory: Android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GHOSTGATES_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          GHOSTGATES_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          GHOSTGATES_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          $v = '${{ steps.version.outputs.name }}'
+          $props = @("-PghostgatesVersionName=$v", "-PghostgatesVersionCode=${{ steps.version.outputs.code }}")
+          New-Item -ItemType Directory -Force ../dist | Out-Null
+          if ($env:KEYSTORE_B64) {
+            $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
+            [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:KEYSTORE_B64))
+            $env:GHOSTGATES_KEYSTORE = $ks
+            ./gradlew.bat --no-daemon :app:assembleRelease @props
+            if ($LASTEXITCODE) { throw "Android release build failed ($LASTEXITCODE)" }
+            Copy-Item app/build/outputs/apk/release/app-release.apk "../dist/${{ steps.version.outputs.file }}-Android-$v.apk"
+            Remove-Item $ks
+            "APK_SIGNED=release" >> $env:GITHUB_ENV
+          } else {
+            Write-Host '::warning::No Android signing secrets: the APK is signed with a throwaway debug key.'
+            ./gradlew.bat --no-daemon :app:assembleDebug @props
+            if ($LASTEXITCODE) { throw "Android debug build failed ($LASTEXITCODE)" }
+            Copy-Item app/build/outputs/apk/debug/app-debug.apk "../dist/${{ steps.version.outputs.file }}-Android-$v-debug.apk"
+            "APK_SIGNED=debug" >> $env:GITHUB_ENV
+          }
+
+      - name: PC app
+        working-directory: PC
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { throw "npm ci failed ($LASTEXITCODE)" }
+          npm version '${{ steps.version.outputs.name }}' --no-git-tag-version --allow-same-version
+          if ('${{ steps.version.outputs.core }}' -eq 'true') { npm run package:win -- --config electron-builder.core.yml }
+          else { npm run package:win }
+          if ($LASTEXITCODE) { throw "PC packaging failed ($LASTEXITCODE)" }
+          Copy-Item release/*.exe ../dist/
+          Get-ChildItem ../dist | Format-Table Name, Length
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ steps.version.outputs.tag }}'
+          $product = '${{ steps.version.outputs.product }}'
+          $file = '${{ steps.version.outputs.file }}'
+          $notes = @(
+            "## $product $tag",
+            '',
+            "- **$file-PC-Setup-*.exe**: Windows installer. **$file-PC-Portable-*.exe**: runs without installing.",
+            "- **$file-Android-*.apk**: the phone app; it carries the goggles programs and installs them at Start AR.",
+            '',
+            'Unofficial; rooting the goggles and flying are at your own risk (see the README).'
+          )
+          if ($env:APK_SIGNED -eq 'debug') {
+            $notes += '', '> The APK is signed with a throwaway debug key: uninstall the previous app before installing it.'
+          }
+          $notes -join "`n" | Set-Content -Encoding utf8 notes.md
+          $files = Get-ChildItem dist | ForEach-Object FullName
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "release $tag exists: replacing its files"
+            gh release upload $tag @files --clobber
+          } else {
+            # --target makes the tag on the commit that was built, when it doesn't exist yet
+            $draft = @(if ('${{ inputs.draft }}' -eq 'true') { '--draft' }) # @() outside: a lone string would splat letter by letter
+            gh release create $tag @files --target '${{ github.sha }}' @draft --title "$product $tag" --notes-file notes.md
+          }
+          if ($LASTEXITCODE) { throw "release failed ($LASTEXITCODE)" }
+          gh release view $tag --json url,isDraft,assets --jq '"\(.url) draft=\(.isDraft)\n" + ([.assets[].name] | join("\n"))'
+          $global:LASTEXITCODE = 0

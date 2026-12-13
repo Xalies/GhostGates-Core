@@ -1,0 +1,104 @@
+# Prerequisites
+*.d
+
+# Object files
+*.o
+*.ko
+*.obj
+*.elf
+
+# Linker output
+*.ilk
+*.map
+*.exp
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Libraries
+*.lib
+*.a
+*.la
+*.lo
+
+# Shared objects (inc. Windows DLLs)
+*.dll
+*.so
+*.so.*
+*.dylib
+
+# Executables
+*.exe
+*.out
+*.app
+*.i*86
+*.x86_64
+*.hex
+
+# Debug files
+*.dSYM/
+*.su
+*.idb
+*.pdb
+
+# Kernel Module Compile Results
+*.mod*
+*.cmd
+.tmp_versions/
+modules.order
+Module.symvers
+Mkfile.old
+dkms.conf
+
+# ---- GhostGates monorepo ----
+# Secrets and credentials (never share)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+secrets.properties
+*.local
+
+# Dependencies and build output (also covered per app, kept here as a safety net).
+# Android build dirs (build/, .gradle/, .cxx/) are ignored in Android/.gitignore so
+# this does not shadow PC/build/, which holds the committed app-icon assets.
+node_modules/
+dist/
+release/
+*.tsbuildinfo
+
+# Local tooling / IDE
+.idea/
+.vscode/
+*.iml
+local.properties
+
+# Logs and caches
+*.log
+npm-debug.log*
+.cache/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Goggles build (native, from Goggles/build.ps1)
+Goggles/out/
+Goggles/tools/out/
+# Private flight data (GPS positions) stays local
+Goggles/flights/
+Goggles/recordings/
+
+# DJI link deps (fetched by Goggles/tools/fetch_deps.ps1) — never commit DJI binaries
+/deps/
+
+# release workflow output
+/dist/
