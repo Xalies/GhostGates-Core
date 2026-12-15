@@ -21,8 +21,10 @@
 #include <errno.h>
 #include <math.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +35,9 @@
 
 #include "turbojpeg.h"
 #include "g3hal.h"
+#include "log_limits.h"
 
+#define G3DIR "/data/local/tmp/ghostgates"
 #define W 1920
 #define H 1080
 #define NBUF 3
@@ -112,6 +116,7 @@ static int send_info(int fd) {
 
 typedef struct {
     int client;
+    atomic_bool done;
     int active;
     float ref_yaw, ref_pitch, ref_roll;
     int has_ref;
@@ -150,15 +155,15 @@ static void *sensor_thread(void *arg) {
     ASensorEventQueue_setEventRate(queue, sensor, 10000); /* 10 ms = 100 Hz */
     fprintf(stderr, "g3display: head tracking sensor ready (%s)\n", ASensor_getName(sensor));
 
-    while (!g_stop) {
+    uint8_t pose[5 + 13] = {0, 0, 0, 14, MSG_POSE};
+    size_t sent = 0;
+    while (!g_stop && !atomic_load(&ht->done)) {
         if (ALooper_pollOnce(50, NULL, NULL, NULL) < 0) continue;
         ASensorEvent ev;
         while (ASensorEventQueue_getEvents(queue, &ev, 1) > 0) {
             pthread_mutex_lock(&ht->mu);
             if (!ht->active) { pthread_mutex_unlock(&ht->mu); continue; }
-            int fd = ht->client;
             pthread_mutex_unlock(&ht->mu);
-            if (fd < 0) continue;
 
             /* ev.data[0..3] = x, y, z, w quaternion */
             float q[4] = { ev.data[3], ev.data[0], ev.data[1], ev.data[2] }; /* w,x,y,z */
@@ -176,12 +181,16 @@ static void *sensor_thread(void *arg) {
             float ry = yaw - ht->ref_yaw, rp = pitch - ht->ref_pitch, rr = roll - ht->ref_roll;
             pthread_mutex_unlock(&ht->mu);
 
-            uint8_t buf[13];
-            memcpy(buf, &ry, 4);
-            memcpy(buf + 4, &rp, 4);
-            memcpy(buf + 8, &rr, 4);
-            buf[12] = 1;
-            send_msg(fd, MSG_POSE, buf, 13);
+            /* Finish a partial record before replacing it with a newer pose. */
+            if (!sent) {
+                memcpy(pose + 5, &ry, 4);
+                memcpy(pose + 9, &rp, 4);
+                memcpy(pose + 13, &rr, 4);
+                pose[17] = 1;
+            }
+            ssize_t n = send(ht->client, pose + sent, sizeof(pose) - sent, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (n > 0) sent += (size_t)n;
+            if (sent == sizeof(pose)) sent = 0;
         }
     }
     ASensorEventQueue_disableSensor(queue, sensor);
@@ -201,14 +210,17 @@ static duss_hal_device_desc_t g_devs[] = {
 /* ---- main ---- */
 
 int main(int argc, char **argv) {
+    gg_display_log_append(G3DIR);
     int oneshot = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-1")) oneshot = 1;
     }
     signal(SIGPIPE, SIG_IGN);
-    signal(SIGINT, on_signal);
-    signal(SIGTERM, on_signal);
-    signal(SIGHUP, on_signal);
+    struct sigaction stop = { .sa_handler = on_signal };
+    sigemptyset(&stop.sa_mask);
+    sigaction(SIGINT, &stop, NULL);
+    sigaction(SIGTERM, &stop, NULL);
+    sigaction(SIGHUP, &stop, NULL);
 
     /* init DJI display */
     duss_hal_obj_handle_t dev = 0;
@@ -254,44 +266,51 @@ int main(int argc, char **argv) {
     uint8_t *msgbuf = malloc(MAX_FRAME + 8);
     int cur = 0;
 
-#ifdef G3_HAS_SENSOR
-    HeadTracker ht = { .client = -1, .active = 0, .has_ref = 0, .mu = PTHREAD_MUTEX_INITIALIZER };
-    pthread_t sensor_th;
-    pthread_create(&sensor_th, NULL, sensor_thread, &ht);
-#endif
-
     /* TCP server */
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     int opt = 1;
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(PORT), .sin_addr.s_addr = INADDR_ANY };
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(PORT),
+                                .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         fprintf(stderr, "g3display: bind %d: %s\n", PORT, strerror(errno));
         return 1;
     }
-    listen(srv, 1);
+    if (listen(srv, 1) < 0) {
+        fprintf(stderr, "g3display: listen %d: %s\n", PORT, strerror(errno));
+        close(srv);
+        return 1;
+    }
     fprintf(stderr, "g3display: listening on port %d\n", PORT);
 
     while (!g_stop) {
+        struct pollfd listener = {srv, POLLIN, 0};
+        int pending = poll(&listener, 1, 250);
+        if (pending < 0 && errno != EINTR) break;
+        if (pending <= 0 || g_stop) continue;
         struct sockaddr_in peer;
         socklen_t plen = sizeof(peer);
         int client = accept(srv, (struct sockaddr *)&peer, &plen);
         if (client < 0) { if (errno == EINTR) continue; break; }
         fprintf(stderr, "g3display: client connected\n");
 
+        if (send_info(client) < 0) { close(client); if (oneshot) break; continue; }
+
 #ifdef G3_HAS_SENSOR
-        pthread_mutex_lock(&ht.mu);
-        ht.client = client;
-        pthread_mutex_unlock(&ht.mu);
+        HeadTracker ht = { .client = client, .mu = PTHREAD_MUTEX_INITIALIZER };
+        pthread_t sensor_th;
+        int sensor_running = pthread_create(&sensor_th, NULL, sensor_thread, &ht) == 0;
 #endif
 
-        if (send_info(client) < 0) { close(client); continue; }
-
         int frames = 0;
-        double t_start = now_s(), t_log = t_start + 2;
+        double t_start = now_s(), t_log = t_start + 2, next_trim = t_start + 15;
         double t_decode = 0;
 
         while (!g_stop) {
+            if (now_s() >= next_trim) {
+                gg_limit_logs(G3DIR);
+                next_trim = now_s() + 15;
+            }
             /* read header: 4 byte length + 1 byte type */
             uint8_t hdr[5];
             if (read_all(client, hdr, 5) < 0) break;
@@ -337,7 +356,7 @@ int main(int argc, char **argv) {
                     t_log = now_s() + 5;
                 }
             } else if (type == MSG_CONTROL && payload_len >= 2) {
-                uint8_t op = msgbuf[0], enabled = msgbuf[1];
+                uint8_t op = msgbuf[0];
                 if (op == OP_QUIT) {
                     fprintf(stderr, "g3display: quit requested\n");
                     g_stop = 1;
@@ -345,6 +364,7 @@ int main(int argc, char **argv) {
                 }
 #ifdef G3_HAS_SENSOR
                 if (op == OP_HEADTRACK) {
+                    uint8_t enabled = msgbuf[1];
                     pthread_mutex_lock(&ht.mu);
                     ht.active = enabled;
                     if (enabled) ht.has_ref = 0;
@@ -362,10 +382,9 @@ int main(int argc, char **argv) {
         }
 
 #ifdef G3_HAS_SENSOR
-        pthread_mutex_lock(&ht.mu);
-        ht.client = -1;
-        ht.active = 0;
-        pthread_mutex_unlock(&ht.mu);
+        atomic_store(&ht.done, 1);
+        if (sensor_running) pthread_join(sensor_th, NULL);
+        pthread_mutex_destroy(&ht.mu);
 #endif
         close(client);
         fprintf(stderr, "g3display: client disconnected (%d frames)\n", frames);
@@ -385,5 +404,6 @@ int main(int argc, char **argv) {
     tjDestroy(tj);
     free(msgbuf);
     fprintf(stderr, "g3display: done\n");
+    gg_limit_logs(G3DIR);
     return 0;
 }

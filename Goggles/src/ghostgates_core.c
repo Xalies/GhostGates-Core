@@ -28,7 +28,7 @@
  *   rings  challenge: rings appear one after another ahead of you; the clock starts at RINGS_START s
  *          and every ring adds time; score = rings flown through
  * More modes can come as add-ons (see "modes" below and the end of this file).
- * Challenge targets stay within CH_RANGE of where the run started and between CH_MIN_H and CH_MAX_H.
+ * Challenge targets stay in the arena set when the run starts, between CH_MIN_H and CH_MAX_H.
  * Personal bests per challenge (and per lap count for races on this course) go to <course>.chal, and
  * every finished run is appended to g_results_path for the app.
  */
@@ -66,10 +66,11 @@
 #define EARTH_R 6371000.0
 #define PASS_SLACK 1.5f  /* m outside the square that still counts as through it */
 #define MAXTRACK 6000    /* lap path samples at 10 Hz: 10 minutes */
-#define RING_R 2.5f      /* m, challenge ring radius */
+#define RING_R 2.5f      /* m, opening challenge ring radius */
+#define RING_MIN_R 1.5f  /* m, floor for later rings so GPS noise does not dominate */
 #define RING_BULL 1.0f   /* m from the middle of a ring: a bullseye */
 #define RINGS_START 20.0f /* s on the clock at GO */
-#define CH_RANGE 80.0f   /* m from the run's start: challenge targets stay in line of sight */
+#define CH_DIAMETER 80  /* default arena diameter in metres */
 #define CH_MIN_H 4.0f    /* m above take-off, challenge target centres */
 #define CH_MAX_H 40.0f
 #define CD_SEC 3.0       /* countdown */
@@ -174,19 +175,51 @@ static char g_course_name[CORE_COURSE_NAME]; /* the title of the course in use (
    the pilot has changed the gates since */
 static struct { uint32_t hash; double lat, lon; float yaw; } g_from;
 static char g_best_path[300];
+static int g_course_pending; /* saved placement stays on disk until the pilot chooses a course or gate mode */
+static const char *const race_level_names[] = {"ORIGINAL", "EASY", "NORMAL", "ACE"};
+static int g_difficulty, g_start_difficulty; /* active Race layout and choice awaiting local placement */
+static void race_original(void);
+static int race_apply_level(double t, int level);
 static int g_gates_pending; /* course loaded before the origin: write to the recorder once it is known */
 
 static void race_reset(int forget_best);
+static void session_init(void);
+static void select_saved_course(double t);
 static void rec_gates(void);
 static void chal_load(void);
 static void addons_init(void); /* at the end of this file */
 static void run_finish(double t, float score);
+static void addons_course_clear(void);
+static int addons_course_line(const char *line);
+static void addons_course_write(FILE *f);
+
+/* Only the menu and an explicit GPS placement need the old title or identity before activation.
+   Stop at the end of the header, without deserialising any gates, barriers or lap data. */
+static uint32_t saved_course_header(char name[CORE_COURSE_NAME]) {
+    name[0] = 0;
+    FILE *f = g_course ? fopen(g_course, "r") : NULL;
+    if (!f) return 0;
+    unsigned hash = 0;
+    char line[256];
+    while (fgets(line, sizeof(line), f) && line[0] == '#') {
+        if (!strncmp(line, "# name: ", 8)) {
+            size_t n = strcspn(line + 8, "\r\n");
+            if (n >= CORE_COURSE_NAME) n = CORE_COURSE_NAME - 1;
+            memcpy(name, line + 8, n);
+            name[n] = 0;
+        } else if (sscanf(line, "# from: %x", &hash) == 1) break;
+        else if (strncmp(line, "# ghostgates course:", 20) && strncmp(line, "# route:", 8)) break;
+    }
+    fclose(f);
+    return hash;
+}
 
 static void course_load(void) {
     FILE *f = fopen(g_course, "r");
     g_ng = 0;
+    addons_course_clear();
     if (!f) return;
-    char line[160];
+    char line[1024]; /* an add-on's line can be long (a list of points) */
     g_course_name[0] = 0;
     g_from.hash = 0;
     g_p2p = 0;
@@ -205,7 +238,8 @@ static void course_load(void) {
         }
         float size = 2 * GATE_HALF;
         char shape[16] = "";
-        if (line[0] == '#' || sscanf(line, "%lf %lf %f %f %f %15s", &g.lat, &g.lon, &g.h, &g.hdg, &size, shape) < 4) continue;
+        if (line[0] == '#') { addons_course_line(line); continue; }
+        if (sscanf(line, "%lf %lf %f %f %f %15s", &g.lat, &g.lon, &g.h, &g.hdg, &size, shape) < 4) continue;
         g.half = size > 1 && size < 30 ? size / 2 : GATE_HALF;
         g.ring = !strcmp(shape, "ring");
         g.rgb = line_rgb(line);
@@ -221,6 +255,7 @@ static void course_save(void) {
     if (g_course_name[0] && g_ng) fprintf(f, "# name: %s\n", g_course_name);
     if (g_p2p && g_ng) fprintf(f, "# route: point\n");
     if (g_from.hash && g_ng) fprintf(f, "# from: %08X %.10f %.10f %.6f\n", (unsigned)g_from.hash, g_from.lat, g_from.lon, g_from.yaw);
+    addons_course_write(f);
     for (int i = 0; i < g_ng; i++) {
         char col[12] = "";
         if (g_gates[i].rgb != GATE_RGB) snprintf(col, sizeof(col), " #%06X", (unsigned)(g_gates[i].rgb & 0xFFFFFFu));
@@ -237,11 +272,8 @@ void core_init(const char *course_path, int bench, int posfilter, float f, doubl
     g_posfilter = posfilter;
     if (f > 0) g_f = f;
     g_delay = delay;
-    snprintf(g_best_path, sizeof(g_best_path), "%s.best", course_path);
-    if (course_path) course_load();
-    g_gates_pending = g_ng > 0;
     addons_init();
-    race_reset(0);
+    session_init();
     chal_load();
 }
 void core_set_origin(double lat0, double lon0) {
@@ -249,6 +281,7 @@ void core_set_origin(double lat0, double lon0) {
 }
 void core_add_gate_ned(float n, float e, float h, float hdg_deg, float size) {
     if (g_ng >= MAXG) return;
+    g_course_pending = 0;
     float c[3] = {n, e, -h};
     gate_t g;
     ned_to_ll(c, &g.lat, &g.lon);
@@ -617,6 +650,7 @@ typedef struct gg_addon {
     int nopt;
     const char *const *opt_name, *const *opt_title; /* in commands and files; in the menu and the HUD */
     int opt;                     /* the one picked, 0 to nopt - 1 */
+    int (*run_opt)(void);         /* effective option if a mode can pick one at run time */
     const char *(*opt_help)(int opt); /* the menu's line about a choice, or NULL for the mode's */
     const char *flag_label;      /* the menu's third row: a setting with two values ("FIRE"), or NULL for none */
     const char *flag_value[2];
@@ -630,7 +664,7 @@ typedef struct gg_addon {
     void (*step)(double t, float dt); /* while it runs */
     int (*abort)(double t, int quiet); /* stopped: 1 if it said so itself */
     void (*draw)(double t);      /* into the world, each frame with a position */
-    int (*hud)(double t, int y); /* its numbers at the top of the screen from y; returns the y after them */
+    int (*hud)(double t, int y); /* mode readouts; returns the next free y in the upper status area */
     const char *(*done_now)(void); /* the results panel's title when it is not done */
     int (*result)(int y);        /* its own lines on the results panel from y; returns the y after them */
     void (*score)(char *s, size_t n, float v); /* how a score reads; NULL: a time */
@@ -648,15 +682,27 @@ typedef struct gg_addon {
     int (*chal_read)(const char *line); /* a line of the records file: 1 if it was this one's */
     void (*chal_write)(FILE *f);
     void (*chal_reset)(void);    /* all records cleared */
-    void (*dial)(double t, int down); /* the RC's dial pressed (1) or let go */
+    void (*dial)(double t, int down); /* the RC dial */
+    void (*dial_turn)(double t, int direction); /* one RC dial tick, -1 left or +1 right */
     int (*dial_auto)(void);      /* kept with the dial's coming and going in a recording, for the replay */
+    /* a course's own lines ("# ..." lines the core doesn't know), in course.txt and in library courses */
+    void (*course_clear)(void);  /* course.txt is read again, or cleared: forget its lines */
+    int (*course_line)(const char *line); /* a line of course.txt: 1 if it was this one's */
+    void (*course_write)(FILE *f); /* its lines, when course.txt is written */
+    void (*track_begin)(void);   /* a library course is read: forget the lines of the last one read */
+    int (*track_line)(const char *line); /* a line of it: 1 if it was this one's */
+    int (*track_lay)(double lat, double lon, float yaw); /* the library course just read is laid out with its Home
+                                                            Point at lat, lon (rad), its north at yaw: 1 if that
+                                                            changed this one's lines */
+    void (*gate_bounds)(float *floor_m, float *ceiling_m);
+    void (*race_backup)(int save); /* temporarily use the edited variant's course features */
 } gg_addon;
 enum { MODE_FREE, MODE_TRAIN, MODE_RACE, MODE_RINGS, NCORE };
 #define MAXMODE 16
 static gg_addon M_FREE = {.name = "free", .title = "FREE FLY", .tag = "", .done = "", .help = "FLY, AND DROP YOUR OWN GATES"};
-static gg_addon M_TRAIN = {.name = "train", .title = "TRAINING", .tag = "TRAINING", .done = "", .help = "THE COURSE WITH YOUR BEST LINE AND SPLITS"};
-static gg_addon M_RACE = {.name = "race", .title = "RACE", .tag = "RACE", .done = "RACE COMPLETE", .help = "AGAINST THE CLOCK AFTER A COUNTDOWN"};
-static gg_addon M_RINGS = {.name = "rings", .title = "RINGS", .tag = "RINGS", .done = "TIME UP", .help = "RING AFTER RING UNTIL THE TIME IS UP", .more_is_better = 1};
+static gg_addon M_TRAIN = {.name = "train", .title = "TRAINING", .tag = "TRAINING", .done = "", .help = "FLY THROUGH GATE 1 TO START A TIMED LAP"};
+static gg_addon M_RACE = {.name = "race", .title = "RACE", .tag = "RACE", .done = "RACE COMPLETE", .help = "AFTER GO, FLY THROUGH THE GATES IN ORDER"};
+static gg_addon M_RINGS = {.name = "rings", .title = "RINGS", .tag = "RINGS", .done = "TIME UP", .help = "FLY THROUGH AS MANY RINGS AS YOU CAN", .more_is_better = 1};
 static gg_addon *g_modes[MAXMODE] = {&M_FREE, &M_TRAIN, &M_RACE, &M_RINGS}, *g_addons[MAXMODE];
 static int g_nmode = NCORE, g_naddon;
 FOR_ADDONS static void addon_add(gg_addon *a) {
@@ -698,11 +744,14 @@ static int g_ntrack, g_nghost;
 static double g_track_last;
 static float g_split[MAXG], g_bsplit[MAXG]; /* time into the lap at each gate (index 0: the lap) */
 static int g_have_bsplit;
+static float g_last_split;
+static double g_last_split_at = -INFINITY;
 
 static void gate_c(int i, float c[3]) { ned(g_gates[i].lat, g_gates[i].lon, g_gates[i].h, c); }
 
 static void best_load(void) {
     g_best = 0, g_nghost = 0, g_have_bsplit = 0;
+    if (!g_ng || !g_best_path[0]) return;
     FILE *f = fopen(g_best_path, "r");
     if (!f) return;
     char line[600];
@@ -740,9 +789,13 @@ static void best_save(void) {
 
 /* records: rings (more is better) and races per lap count (seconds, less is); add-ons keep their own. Lines of the
    file that nothing here knows (an add-on's, when this build hasn't got it) are kept as they are. */
-static float g_pb_rings, g_pb_race[MAXRL + 1];
+static float g_pb_rings, g_pb_race[4][MAXRL + 1];
+static uint32_t g_level_hash[4]; /* identify changes to an edited or generated layout */
 /* the RC's dial: whether the goggles have it, and whether it is held (it is no menu key; add-ons may use it) */
-static int g_dial_there, g_dial_down;
+static int g_dial_there;
+static int g_rc_dial_down, g_dial_start, g_dial_waiting, g_enter_start;
+static double g_dial_start_t, g_dial_release_t;
+static char g_start_course[CORE_COURSE_PATH];
 static char g_chal_path[300], g_chal_keep[1024];
 static void chal_save(void) {
     if (!g_chal_path[0]) return;
@@ -750,21 +803,31 @@ static void chal_save(void) {
     if (!f) return;
     if (g_pb_rings > 0) fprintf(f, "rings %.0f\n", g_pb_rings);
     for (int i = 0; i < g_naddon; i++) if (g_addons[i]->chal_write) g_addons[i]->chal_write(f);
-    for (int i = 1; i <= MAXRL; i++) if (g_pb_race[i] > 0) fprintf(f, "race%d %.2f\n", i, g_pb_race[i]);
+    for (int i = 1; i <= MAXRL; i++) if (g_pb_race[0][i] > 0) fprintf(f, "race%d %.2f\n", i, g_pb_race[0][i]);
+    for (int d = 1; d <= 3; d++) if (g_level_hash[d]) {
+        fprintf(f, "layout %d %08X\n", d, (unsigned)g_level_hash[d]);
+        for (int i = 1; i <= MAXRL; i++) if (g_pb_race[d][i] > 0) fprintf(f, "level %d %d %.2f\n", d, i, g_pb_race[d][i]);
+    }
     fputs(g_chal_keep, f);
     fclose(f);
 }
 static void chal_load(void) {
+    memset(g_pb_race, 0, sizeof(g_pb_race));
+    memset(g_level_hash, 0, sizeof(g_level_hash));
+    g_chal_keep[0] = g_chal_path[0] = 0;
     if (!g_course) return;
     snprintf(g_chal_path, sizeof(g_chal_path), "%s.chal", g_course);
     FILE *f = fopen(g_chal_path, "r");
     if (!f) return;
     char line[64];
-    int n, mine;
+    int n, mine, d;
+    unsigned hash;
     float v;
     while (fgets(line, sizeof(line), f)) {
         if (sscanf(line, "rings %f", &v) == 1) g_pb_rings = v;
-        else if (sscanf(line, "race%d %f", &n, &v) == 2 && n >= 1 && n <= MAXRL) g_pb_race[n] = v;
+        else if (sscanf(line, "race%d %f", &n, &v) == 2 && n >= 1 && n <= MAXRL) g_pb_race[0][n] = v;
+        else if (sscanf(line, "layout %d %x", &d, &hash) == 2 && d >= 1 && d <= 3) g_level_hash[d] = hash;
+        else if (sscanf(line, "level %d %d %f", &d, &n, &v) == 3 && d >= 1 && d <= 3 && n >= 1 && n <= MAXRL) g_pb_race[d][n] = v;
         else {
             mine = 0;
             for (int i = 0; i < g_naddon && !mine; i++) mine = g_addons[i]->chal_read && g_addons[i]->chal_read(line);
@@ -777,19 +840,31 @@ static void chal_load(void) {
 static float *chal_pb(void) {
     switch (g_mode) {
     case MODE_RINGS: return &g_pb_rings;
-    case MODE_RACE: return &g_pb_race[ROUTE ? 1 : g_race_laps];
+    case MODE_RACE: return &g_pb_race[g_difficulty][ROUTE ? 1 : g_race_laps];
     default: return AM->pb ? AM->pb() : 0;
     }
 }
 
+static void best_path(int d) {
+    if (!g_course) g_best_path[0] = 0;
+    else if (d) snprintf(g_best_path, sizeof(g_best_path), "%s.best.%d", g_course, d);
+    else snprintf(g_best_path, sizeof(g_best_path), "%s.best", g_course);
+}
+
 static void race_reset(int forget_best) {
-    if (!g_track) g_track = calloc(MAXTRACK, sizeof(tpt)), g_ghost = calloc(MAXTRACK, sizeof(tpt));
+    best_path(g_difficulty);
+    if (g_ng && !g_track) g_track = calloc(MAXTRACK, sizeof(tpt)), g_ghost = calloc(MAXTRACK, sizeof(tpt));
     g_next = 0, g_lap_on = 0, g_laps = 0, g_all_done = 0, g_ntrack = 0, g_last_lap = 0;
+    g_last_split_at = -INFINITY;
     if (forget_best) {
         /* the course changed: its best lap, splits and race records no longer mean anything */
-        remove(g_best_path);
+        if (g_course) {
+            for (int d = 0; d <= 3; d++) { best_path(d); remove(g_best_path); }
+            best_path(g_difficulty);
+        }
         g_best = 0, g_nghost = 0, g_have_bsplit = 0;
         memset(g_pb_race, 0, sizeof(g_pb_race));
+        if (!g_difficulty) memset(g_level_hash, 0, sizeof(g_level_hash));
         chal_save();
         if (g_mode == MODE_RACE) g_run = RUN_IDLE;
     } else {
@@ -832,9 +907,9 @@ static int gate_crossed(int i, float *off) {
     return plane_crossed(c, g_gates[i].hdg, g_gates[i].half, g_gates[i].ring, off);
 }
 
-/* gates count in free and training, and in a race once it is GO */
+/* Free Fly always times gates; Training and Race wait for the pilot to start. */
 static int race_live(void) {
-    return g_mode == MODE_FREE || g_mode == MODE_TRAIN || (g_mode == MODE_RACE && g_run == RUN_GO);
+    return g_mode == MODE_FREE || ((g_mode == MODE_TRAIN || g_mode == MODE_RACE) && g_run == RUN_GO);
 }
 
 /* laps of a race: on another route (an add-on's) a race is one go */
@@ -891,26 +966,20 @@ static void race_step(double t) {
         }
         g_flash_gate = i, g_flash_t = t;
         if (g_rec) fprintf(g_rec, "P %.3f %d %.1f\n", t - g_rec_t0, i + 1, off);
-        /* the line under the centre: split delta against the best lap, and in training the accuracy */
-        char d[24] = "", acc[24] = "";
-        uint32_t col = 0xFFFFFFFFu;
+        /* Compare the split with the best lap, and show pass accuracy in training. */
         float split = i == 0 ? (float)(t - g_lap_t0) : 0;
         if (i > 0 && g_lap_on) {
             split = (float)(t - g_lap_t0);
             g_split[i] = split;
         }
         if (g_lap_on && g_have_bsplit && (i > 0 || g_all_done || g_ng == 1)) {
-            float dd = split - g_bsplit[i];
-            snprintf(d, sizeof(d), "%c%.1f", dd > 0 ? '+' : '-', fabsf(dd));
-            col = dd > 0 ? 0xFFFF5050u : 0xFF40FF60u;
+            g_last_split = split - g_bsplit[i];
+            g_last_split_at = t;
         }
         if (g_mode == MODE_TRAIN) {
-            if (off < 0.8f) snprintf(acc, sizeof(acc), "CENTRE");
-            else snprintf(acc, sizeof(acc), "%.1f M OFF", off);
-        }
-        if (d[0] || acc[0]) {
-            snprintf(s, sizeof(s), "%s%s%s", d, d[0] && acc[0] ? "   " : "", acc);
-            sub(t, col, s);
+            if (off < 0.8f) snprintf(s, sizeof(s), "CENTRE");
+            else snprintf(s, sizeof(s), "%.1f M OFF", off);
+            sub(t, 0xFFFFFFFFu, s);
         }
         if (i == 0) {
             if (g_lap_on && (g_ng == 1 || g_all_done)) {
@@ -943,13 +1012,15 @@ static void race_step(double t) {
 static int drop_gate(double t, float ahead, const char *who) {
     /* every refusal is shown in the goggles too, so a pilot's double tap never goes unanswered */
     if (!g_pos_ok || !g_have_origin) { printf("%s drop: no GPS position yet, not dropped\n", who); say(t, "NO GPS"); return 0; }
-    if (g_ng >= MAXG) { printf("%s drop: course full (%d)\n", who, MAXG); say(t, "COURSE FULL"); return 0; }
     float fn = g_R[0][0], fe = g_R[1][0], fl = sqrtf(fn * fn + fe * fe);
     if (fl < 0.2f) { printf("%s drop: camera points straight up or down, not dropped\n", who); say(t, "LEVEL THE CAMERA"); return 0; }
     fn /= fl, fe /= fl;
     float h = -g_pos[2];
     if (h < GATE_HALF) h = GATE_HALF;
     if (h + GATE_HALF > MAX_TOP_M) { printf("%s drop: gate top would be over %.0f m, not dropped\n", who, MAX_TOP_M); say(t, "TOO HIGH"); return 0; }
+    select_saved_course(t); /* append to a saved course, even on the first drop after startup */
+    race_original();
+    if (g_ng >= MAXG) { printf("%s drop: course full (%d)\n", who, MAXG); say(t, "COURSE FULL"); return 0; }
     float c[3] = {g_pos[0] + ahead * fn, g_pos[1] + ahead * fe, -h};
     gate_t g;
     ned_to_ll(c, &g.lat, &g.lon);
@@ -985,11 +1056,15 @@ static uint32_t fnv(uint32_t h, const void *p, size_t n) {
     for (const unsigned char *b = p; n--; b++) h = (h ^ *b) * 16777619u;
     return h;
 }
+static void addons_track_begin(void);
+static int addons_track_line(const char *line);
+static int addons_track_lay(double lat, double lon, float yaw);
 static int track_read(const char *path, track_t *k) {
     memset(k, 0, sizeof(*k));
     FILE *f = fopen(path, "r");
     if (!f) return 0;
-    char line[160];
+    addons_track_begin();
+    char line[1024];
     while (fgets(line, sizeof(line), f)) {
         double la, lo;
         if (!strncmp(line, "# name: ", 8)) {
@@ -1004,6 +1079,7 @@ static int track_read(const char *path, track_t *k) {
         }
         float north, east, up, hdg, size = 2 * GATE_HALF;
         char shape[16] = "";
+        if (line[strspn(line, " \t")] == '#') { addons_track_line(line + strspn(line, " \t")); continue; }
         if (sscanf(line, " N %f %f %f %f %f %15s", &north, &east, &up, &hdg, &size, shape) < 4) continue;
         if (k->n == MAXG) { k->extra++; continue; }
         k->raw[k->n] = (traw){north, east, up, hdg, size, !strcmp(shape, "ring")};
@@ -1040,13 +1116,19 @@ static int track_gates(const track_t *k, double lat, double lon, float yaw, gate
 /* these gates are the course now, laid out from track k at lat, lon, yaw (kept, so an edited version of the
    same course can go to the same place: core_refresh) */
 static void track_use(double t, const track_t *k, const gate_t *gates, int n, double lat, double lon, float yaw) {
+    race_original();
+    /* Reopening the same GPS layout from COURSE is equivalent to resuming it via MODE. */
+    char saved[CORE_COURSE_NAME];
+    int resume = g_course_pending && k->gps && saved_course_header(saved) == k->hash && !strcasecmp(saved, k->name);
+    g_course_pending = 0;
     memcpy(g_gates, gates, n * sizeof(gate_t));
     g_ng = n;
     g_p2p = k->p2p;
     snprintf(g_course_name, sizeof(g_course_name), "%s", k->name);
     g_from.hash = k->hash, g_from.lat = lat, g_from.lon = lon, g_from.yaw = yaw;
+    addons_track_lay(lat, lon, yaw);
     course_save();
-    race_reset(1);
+    race_reset(!resume);
     if (!g_have_origin) g_gates_pending = 1; /* recorded once the first fix gives the origin */
     else if (g_rec) fprintf(g_rec, "M %.3f clear\n", t - g_rec_t0), rec_gates();
 }
@@ -1099,7 +1181,7 @@ static int place_track(double t, const char *path) {
    with its title. New colours go straight on and keep the records. Moved, added or removed gates are laid out
    again in the same place, which clears the records like laying it out by hand, and wait until a run is over.
    A course whose gates were changed on the goggles (a gate dropped) is the pilot's own and is left alone.
-   ghostgates.c asks at the start, and the app after sending courses ("refresh"). */
+   Checked when the pilot activates the saved course and after sending courses ("refresh"). */
 static double g_refresh_at; /* > 0: do it then, a run was on */
 static int run_on(void);
 static int track_is_gps(const char *path) {
@@ -1115,10 +1197,40 @@ static int first_course(double t, char nm[][CORE_COURSE_NAME], char pt[][CORE_CO
     printf("course update: nothing is laid out and \"%s\" is the only course here: laying it out\n", nm[0]);
     return place_track(t, pt[0]);
 }
-static void core_refresh(double t) {
+/* The course laid out is no longer among the goggles' courses: a sync took it off. Its gates go too (the owner,
+   2026-12-14: gates of a course that is not in the menu are wrong), unless it only got another title, or its gates were
+   changed on the goggles. Without a course.txt the goggles are as new: a single GPS course is laid out by itself. */
+static void course_gone(double t, char nm[][CORE_COURSE_NAME], char pt[][CORE_COURSE_PATH], int nlib) {
+    static track_t k;
+    if (!g_from.hash || !core_courses || nlib >= CORE_MAXCOURSES) { /* the pilot's own; or a full list, which may not show all */
+        printf("course update: \"%s\" is not among the goggles' courses, left as it is\n", g_course_name);
+        return;
+    }
+    for (int i = 0; i < nlib; i++) {
+        if (!track_read(pt[i], &k) || k.hash != g_from.hash) continue;
+        printf("course update: \"%s\" is called \"%s\" now\n", g_course_name, nm[i]);
+        snprintf(g_course_name, sizeof(g_course_name), "%s", nm[i]);
+        course_save();
+        return;
+    }
+    if (run_on()) {
+        printf("course update: \"%s\" was taken off the goggles; its gates go once this run is over\n", g_course_name);
+        g_refresh_at = t + 8;
+        return;
+    }
+    printf("course update: \"%s\" was taken off the goggles, its gates are cleared\n", g_course_name);
+    g_ng = 0, g_p2p = 0, g_course_name[0] = 0, g_from.hash = 0, g_gates_pending = 0;
+    addons_course_clear();
+    remove(g_course);
+    race_reset(1);
+    if (g_rec) fprintf(g_rec, "M %.3f clear\n", t - g_rec_t0);
+    if (!first_course(t, nm, pt)) say(t, "COURSE REMOVED");
+}
+static void refresh_original(double t) {
     static char nm[CORE_MAXCOURSES][CORE_COURSE_NAME], pt[CORE_MAXCOURSES][CORE_COURSE_PATH];
     static track_t k;
     g_refresh_at = 0;
+    if (g_course_pending) return; /* a library sync alone must not activate any gates */
     if (!g_ng && g_course && first_course(t, nm, pt)) return;
     if (!g_ng || !g_course_name[0]) {
         printf("course update: no titled course is laid out%s\n", g_ng ? "" : "; pick one under COURSE in the goggles menu");
@@ -1126,7 +1238,7 @@ static void core_refresh(double t) {
     }
     int nlib = core_courses ? core_courses(nm, pt, CORE_MAXCOURSES) : 0, at = 0;
     while (at < nlib && strcasecmp(nm[at], g_course_name)) at++;
-    if (at == nlib) { printf("course update: \"%s\" is not among the goggles' courses, left as it is\n", g_course_name); return; }
+    if (at == nlib) { course_gone(t, nm, pt, nlib); return; }
     if (!track_read(pt[at], &k)) { printf("course update: cannot read %s\n", pt[at]); return; }
     if (!k.name[0]) snprintf(k.name, sizeof(k.name), "%s", nm[at]);
     if (!g_from.hash && !k.gps) {
@@ -1152,12 +1264,14 @@ static void core_refresh(double t) {
         g_from.hash = k.hash, g_from.lat = lat, g_from.lon = lon, g_from.yaw = yaw;
     }
     if (g_from.hash == k.hash && n == g_ng) {
-        int changed = 0;
+        int changed = 0, own = addons_track_lay(lat, lon, yaw); /* own: an add-on's lines changed */
         for (int i = 0; i < n; i++) changed += g_gates[i].rgb != gates[i].rgb, g_gates[i].rgb = gates[i].rgb;
-        if (changed || adopt) course_save();
+        if (changed || adopt || own) course_save();
         if (changed) say(t, "COLOURS UPDATED");
+        else if (own) say(t, "COURSE UPDATED");
         if (changed) printf("course update: \"%s\": new colour on %d gate%s, records kept\n", g_course_name, changed, changed == 1 ? "" : "s");
-        else printf("course update: \"%s\" is up to date\n", g_course_name);
+        if (own) printf("course update: \"%s\": an add-on's part of it changed, records kept\n", g_course_name);
+        if (!changed && !own) printf("course update: \"%s\" is up to date\n", g_course_name);
         return;
     }
     if (run_on()) {
@@ -1171,6 +1285,38 @@ static void core_refresh(double t) {
     say(t, "COURSE UPDATED");
 }
 
+static void core_refresh(double t) {
+    int d = g_difficulty;
+    if (d && run_on()) { g_refresh_at = t + 8; return; }
+    race_original();
+    refresh_original(t);
+    if (d && g_ng) race_apply_level(t, d);
+}
+
+static void session_init(void) {
+    g_difficulty = g_start_difficulty = 0;
+    g_mode = MODE_FREE, g_run = RUN_IDLE;
+    g_course_pending = 1, g_refresh_at = 0, g_gates_pending = 0;
+    g_ng = 0, g_p2p = 0, g_from.hash = 0;
+    g_course_name[0] = g_start_course[0] = 0;
+    g_msg[0] = g_sub[0] = 0, g_nhist = 0, g_flash_gate = -1;
+    addons_course_clear();
+    race_reset(0);
+}
+
+static void select_saved_course(double t) {
+    if (!g_course_pending) return;
+    g_course_pending = 0;
+    if (!g_course) return;
+    course_load();
+    race_reset(0);
+    if (g_ng) {
+        if (g_have_origin) rec_gates();
+        else g_gates_pending = 1;
+    }
+    core_refresh(t);
+}
+
 static void rec_gates(void) {
     if (!g_rec) return;
     for (int i = 0; i < g_ng; i++) {
@@ -1181,12 +1327,24 @@ static void rec_gates(void) {
 }
 
 /* ---------------- challenges and runs ---------------- */
-typedef struct { float c[3], hdg; } ring_t;
+typedef struct { float c[3], hdg, radius; } ring_t;
 static ring_t g_ring[2];      /* the ring to fly through, and the one after it */
 static int g_rings_n, g_rings_sec, g_rings_bull;
 static float g_rings_clock;
 static double g_ring_flash_t = -9;
 static float g_ch_org[3];     /* where the run started */
+static const int CH_DIAMETERS[] = {40, 60, CH_DIAMETER};
+enum { N_CH_DIAMETERS = sizeof(CH_DIAMETERS) / sizeof(CH_DIAMETERS[0]) };
+static int g_area = N_CH_DIAMETERS - 1;
+static float g_ch_range = CH_DIAMETER * 0.5f; /* horizontal radius, fixed at Start */
+static int g_legacy_arena_radius;
+
+static float arena_radius(void) { return CH_DIAMETERS[g_area] * (g_legacy_arena_radius ? 1.f : 0.5f); }
+
+void core_replay_legacy_arena(int legacy_radius) {
+    g_legacy_arena_radius = legacy_radius != 0;
+    g_ch_range = arena_radius();
+}
 
 /* the camera's heading, or the FC's when the camera points straight up or down */
 static float fwd_hdg(void) {
@@ -1196,7 +1354,18 @@ static float fwd_hdg(void) {
 }
 static float clamp_h(float up) { return up < CH_MIN_H ? CH_MIN_H : up > CH_MAX_H ? CH_MAX_H : up; }
 
-/* d metres from `from` towards heading h, turned back towards the start if it would leave CH_RANGE */
+/* Keep a moving or placed target inside the horizontal play area. */
+static int ch_limit(float *n, float *e, float range) {
+    float dn = *n - g_ch_org[0], de = *e - g_ch_org[1];
+    float d2 = dn * dn + de * de;
+    if (d2 <= range * range) return 0;
+    float scale = range / sqrtf(d2);
+    *n = g_ch_org[0] + dn * scale;
+    *e = g_ch_org[1] + de * scale;
+    return 1;
+}
+
+/* d metres from `from` towards heading h, turned back towards the start if it would leave the area */
 static void ch_place(const float from[3], float h, float d, float turn, float range, float out[2], float *hdg) {
     float n = from[0] + d * cosf(h), e = from[1] + d * sinf(h);
     float on = n - g_ch_org[0], oe = e - g_ch_org[1];
@@ -1204,15 +1373,19 @@ static void ch_place(const float from[3], float h, float d, float turn, float ra
         h = atan2f(g_ch_org[1] - from[1], g_ch_org[0] - from[0]) + turn * 0.3f;
         n = from[0] + d * cosf(h), e = from[1] + d * sinf(h);
     }
+    if (ch_limit(&n, &e, range) && hdg) h = atan2f(e - from[1], n - from[0]);
     out[0] = n, out[1] = e;
     if (hdg) *hdg = h;
 }
 
-static void ring_place(ring_t *r, const float from[3], float hdg0, int first) {
+static void ring_place(ring_t *r, const float from[3], float hdg0, int index) {
+    int first = index == 0;
     float turn = first ? 0 : (frand() * 2 - 1) * 0.9f; /* up to 52 deg left or right */
     float d = first ? 15.f : 18.f + 12.f * frand();
     float ne[2], h;
-    ch_place(from, hdg0 + turn, d, turn, CH_RANGE, ne, &h);
+    r->radius = fmaxf(RING_MIN_R, RING_R - 0.12f * fmaxf(0, index - 2));
+    float limit = g_legacy_arena_radius ? g_ch_range : g_ch_range - r->radius;
+    ch_place(from, hdg0 + turn, d, turn, limit, ne, &h);
     float up = clamp_h(-from[2] + (first ? 0 : (frand() * 2 - 1) * 4));
     r->c[0] = ne[0], r->c[1] = ne[1], r->c[2] = -up, r->hdg = h;
 }
@@ -1221,12 +1394,12 @@ static void ring_place(ring_t *r, const float from[3], float hdg0, int first) {
 static void rings_step(double t, float dt) {
     g_rings_clock -= dt;
     float off;
-    if (g_pos_ok && g_prev_ok && plane_crossed(g_ring[0].c, g_ring[0].hdg, RING_R, 1, &off)) {
+    if (g_pos_ok && g_prev_ok && plane_crossed(g_ring[0].c, g_ring[0].hdg, g_ring[0].radius, 1, &off)) {
         g_rings_n++;
         float bonus = 5.0f - 0.2f * g_rings_n; /* less time per ring as the run goes on */
         if (bonus < 1.5f) bonus = 1.5f;
         /* through the middle: a second more, two from the third in a row on */
-        int bull = off < RING_BULL;
+        int bull = off < RING_BULL * g_ring[0].radius / RING_R;
         g_rings_bull = bull ? g_rings_bull + 1 : 0;
         if (bull) bonus += g_rings_bull >= 3 ? 2 : 1;
         g_rings_clock += bonus;
@@ -1238,7 +1411,7 @@ static void rings_step(double t, float dt) {
         beep(bull ? 2 : 1);
         if (g_rec) fprintf(g_rec, "P %.3f ring %d %.1f\n", t - g_rec_t0, g_rings_n, off);
         g_ring[0] = g_ring[1];
-        ring_place(&g_ring[1], g_ring[0].c, g_ring[0].hdg, 0);
+        ring_place(&g_ring[1], g_ring[0].c, g_ring[0].hdg, g_rings_n + 1);
     }
     int sec = (int)ceilf(g_rings_clock);
     if (sec <= 3 && sec > 0 && sec != g_rings_sec) beep(1); /* the last three seconds */
@@ -1264,8 +1437,25 @@ static void run_go(double t) {
 
 /* another mode or run: what the add-ons left on screen goes */
 static void addons_clear(void) { for (int i = 0; i < g_naddon; i++) if (g_addons[i]->clear) g_addons[i]->clear(); }
+static void addons_course_clear(void) { for (int i = 0; i < g_naddon; i++) if (g_addons[i]->course_clear) g_addons[i]->course_clear(); }
+static int addons_course_line(const char *line) {
+    for (int i = 0; i < g_naddon; i++) if (g_addons[i]->course_line && g_addons[i]->course_line(line)) return 1;
+    return 0;
+}
+static void addons_course_write(FILE *f) { for (int i = 0; i < g_naddon; i++) if (g_addons[i]->course_write) g_addons[i]->course_write(f); }
+static void addons_track_begin(void) { for (int i = 0; i < g_naddon; i++) if (g_addons[i]->track_begin) g_addons[i]->track_begin(); }
+static int addons_track_line(const char *line) {
+    for (int i = 0; i < g_naddon; i++) if (g_addons[i]->track_line && g_addons[i]->track_line(line)) return 1;
+    return 0;
+}
+static int addons_track_lay(double lat, double lon, float yaw) {
+    int changed = 0;
+    for (int i = 0; i < g_naddon; i++) if (g_addons[i]->track_lay) changed |= g_addons[i]->track_lay(lat, lon, yaw);
+    return changed;
+}
 
 static void run_start(double t) {
+    g_dial_start = g_dial_waiting = g_enter_start = 0;
     switch (g_mode) {
     case MODE_FREE: say(t, "FREE FLY"); return;
     case MODE_TRAIN: /* no countdown: the lap starts at gate 1 */
@@ -1283,9 +1473,10 @@ static void run_start(double t) {
     }
     addons_clear();
     memcpy(g_ch_org, g_pos, 12);
+    g_ch_range = arena_radius();
     if (g_mode == MODE_RINGS) { /* shown during the countdown, so the pilot can line up */
-        ring_place(&g_ring[0], g_pos, fwd_hdg(), 1);
-        ring_place(&g_ring[1], g_ring[0].c, g_ring[0].hdg, 0);
+        ring_place(&g_ring[0], g_pos, fwd_hdg(), 0);
+        ring_place(&g_ring[1], g_ring[0].c, g_ring[0].hdg, 1);
     } else if (AM->place) AM->place();
     g_run = RUN_COUNT, g_cd_t0 = t, g_cd_last = -1;
     g_msg[0] = 0;
@@ -1295,13 +1486,13 @@ static void run_start(double t) {
 static void run_abort(double t, int quiet) {
     if (g_run == RUN_IDLE) return;
     g_run = RUN_IDLE;
-    if (g_mode == MODE_RACE) race_reset(0);
+    if (g_mode == MODE_RACE || g_mode == MODE_TRAIN) race_reset(0);
     if (!(AM->abort && AM->abort(t, quiet)) && !quiet) say(t, "STOPPED");
     printf("run: %s stopped\n", MODE_NAME(g_mode));
 }
 
 /* what goes with the mode: what is picked in its list + 1, or the laps */
-static int mode_opt(void) { return AM->nopt ? AM->opt + 1 : race_laps(); }
+static int mode_opt(void) { return AM->run_opt ? AM->run_opt() + 1 : AM->nopt ? AM->opt + 1 : race_laps(); }
 
 static void run_finish(double t, float score) {
     g_run = RUN_DONE, g_done_t = t, g_score = score;
@@ -1321,6 +1512,7 @@ static void run_finish(double t, float score) {
             fprintf(f, "%s %s %.2f %d %.0f %d", g_session ? g_session : "-", MODE_NAME(g_mode), score, g_score_pb,
                     g_vmax * 3.6f, n);
             for (int i = 0; i < n && g_mode == MODE_RACE; i++) fprintf(f, " %.2f", g_rlap[i]);
+            if (g_mode == MODE_RACE && g_difficulty) fprintf(f, " %s", race_level_names[g_difficulty]);
             fprintf(f, "\n");
             fclose(f);
         }
@@ -1330,11 +1522,16 @@ static void run_finish(double t, float score) {
 /* opt: the laps of a race, or what to pick in the mode's list + 1; 0 keeps it */
 static void mode_set(double t, int k, int opt) {
     run_abort(t, 1);
+    race_original();
+    g_start_difficulty = 0;
     addons_clear();
+    g_dial_start = g_dial_waiting = g_enter_start = 0;
+    if (k != g_mode) g_start_course[0] = 0;
     g_mode = k;
     if (k == MODE_RACE && opt > 0) g_race_laps = opt > MAXRL ? MAXRL : opt;
     if (opt > 0 && opt <= AM->nopt) AM->opt = opt - 1;
-    race_reset(0);
+    if (g_course_pending && (k == MODE_FREE || k == MODE_TRAIN || k == MODE_RACE)) select_saved_course(t);
+    else race_reset(0);
     g_nhist = 0;
     char s[32];
     if (k == MODE_RACE && ROUTE) snprintf(s, sizeof(s), "%s", g_route->race);
@@ -1381,7 +1578,7 @@ static void modes_step(double t) {
    the video). put() is the one pixel write: plain "over", except that a pixel already holding the same
    colour keeps the larger alpha, so the joints of a polyline (gate edges, the horizon, rings) don't bead.
 
-   A frame is first written down as a list of shapes (linee, discf, tri, rrect, text add one each), then the
+   A frame is first written down as a list of shapes (linee, discf, tri, panel, text add one each), then the
    screen's strips of STRIP rows are drawn by core_threads() threads side by side: each thread takes the next free
    strip and draws every shape that touches it, in order, only inside it. No pixel is shared, so the picture is
    the same to the bit for any number of threads. The r_ functions do the drawing, for rows ya to yb - 1. */
@@ -1393,6 +1590,14 @@ static inline void dirty(int x, int y) {
     if (x > g_dx1[y]) g_dx1[y] = (int16_t)x;
 }
 void core_dirty(const int16_t **x0, const int16_t **x1) { *x0 = g_dx0, *x1 = g_dx1; }
+/* Source over a different, non-transparent pixel. sa is the source alpha after applying coverage. */
+static inline uint32_t blend_over(uint32_t c, unsigned sa, uint32_t d, unsigned da) {
+    unsigned k = da * (255 - sa) / 255, oa = sa + k;
+    unsigned r = (((c >> 16) & 255) * sa + ((d >> 16) & 255) * k) / oa;
+    unsigned g = (((c >> 8) & 255) * sa + ((d >> 8) & 255) * k) / oa;
+    unsigned b = ((c & 255) * sa + (d & 255) * k) / oa;
+    return oa << 24 | r << 16 | g << 8 | b;
+}
 /* under > 0: draw black under what is there, for the dark edges of the gates: pixels at least this opaque are left
    alone. Drawn after the colour, so a see-through line is not darkened and its joints still don't bead. */
 static inline void putu(int x, int y, uint32_t c, unsigned cov, unsigned under) {
@@ -1412,11 +1617,7 @@ static inline void putu(int x, int y, uint32_t c, unsigned cov, unsigned under) 
     dirty(x, y);
     if (!da || sa == 255) { *p = sa << 24 | rgb; return; }
     if ((d & 0xFFFFFFu) == rgb) { if (sa > da) *p = sa << 24 | rgb; return; }
-    unsigned k = da * (255 - sa) / 255, oa = sa + k;
-    unsigned r = (((c >> 16) & 255) * sa + ((d >> 16) & 255) * k) / oa;
-    unsigned g = (((c >> 8) & 255) * sa + ((d >> 8) & 255) * k) / oa;
-    unsigned b = ((c & 255) * sa + (d & 255) * k) / oa;
-    *p = oa << 24 | r << 16 | g << 8 | b;
+    *p = blend_over(c, sa, d, da);
 }
 static inline void put(int x, int y, uint32_t c, unsigned cov) { putu(x, y, c, cov, 0); }
 /* a run of full-coverage pixels [xa, xb] on row y: put(..., 255) without the per-pixel overhead */
@@ -1429,13 +1630,22 @@ static void span(int y, int xa, int xb, uint32_t c) {
     if (xb < xa) return;
     uint32_t *p = g_px + y * W, sa = c >> 24, rgb = c & 0xFFFFFFu;
     if (!sa) return;
+    int empty = xb < g_dx0[y] || xa > g_dx1[y];
     dirty(xa, y), dirty(xb, y);
-    if (sa == 255) { for (int x = xa; x <= xb; x++) p[x] = c; return; }
+    /* The row was cleared before drawing. Fresh spans need no reads or alpha blends. */
+    if (empty || sa == 255) { for (int x = xa; x <= xb; x++) p[x] = c; return; }
+    /* Reuse the blend across a run of the same underlying colour, such as a bug's dark outer disc. */
+    uint32_t last = 0, colour = c;
     for (int x = xa; x <= xb; x++) {
         uint32_t d = p[x];
-        if (!(d >> 24)) p[x] = c;
-        else if ((d & 0xFFFFFFu) == rgb) { if (sa > d >> 24) p[x] = c; }
-        else put(x, y, c, 255);
+        if (d != last) {
+            unsigned da = d >> 24;
+            if (!da) colour = c;
+            else if ((d & 0xFFFFFFu) == rgb) colour = sa > da ? c : d;
+            else colour = blend_over(c, sa, d, da);
+            last = d;
+        }
+        p[x] = colour;
     }
 }
 static inline unsigned cov255(float a) { return a <= 0 ? 0 : a >= 1 ? 255 : (unsigned)(a * 255 + 0.5f); }
@@ -1540,7 +1750,23 @@ static void r_disc(float cx, float cy, float r, uint32_t c, int ya, int yb) {
         int xa = (int)floorf(cx - hw), xb = (int)ceilf(cx + hw);
         if (xa < 0) xa = 0;
         if (xb > W - 1) xb = W - 1;
+        if (xa > xb) continue;
+        /* The fully covered middle is one span. Only the soft perimeter needs per-pixel distance. */
+        int solid_a = xb + 1, solid_b = xb;
+        float inner = r - 0.5f, solid2 = inner * inner - py * py;
+        if (inner > 0 && solid2 > 0) {
+            float solid = sqrtf(solid2);
+            solid_a = (int)ceilf(cx - solid - 0.5f);
+            solid_b = (int)floorf(cx + solid - 0.5f);
+            if (solid_a < xa) solid_a = xa;
+            if (solid_b > xb) solid_b = xb;
+        }
         for (int x = xa; x <= xb; x++) {
+            if (x == solid_a && solid_a <= solid_b) {
+                span(y, solid_a, solid_b, c);
+                x = solid_b;
+                continue;
+            }
             float px = x + 0.5f - cx;
             put(x, y, c, cov255(r + 0.5f - sqrtf(px * px + py * py)));
         }
@@ -1566,32 +1792,76 @@ static void r_tri(float ax, float ay, float bx, float by, float cx, float cy, ui
         }
 }
 
-/* rounded rectangle [x0,x1) x [y0,y1), corner radius rad; border bw > 0 draws only a border of that width.
-   Per row, the pixels well inside are a run (span) and only those near the edge get the distance maths. */
-static float rr_ext(float qy, float rad, float s) { /* how far out (qx) a row reaches at signed distance s */
-    float R = rad + s;
-    if (qy > R) return -1e30f;               /* the row is outside (qy <= 0 lets R, the reach, be negative) */
-    return qy <= 0 ? R : sqrtf(R * R - qy * qy);
+/* A filled triangle with a repeating two-tone pattern. Work out each row's coverage and
+   phase once, then fill whole spans. Very fine bands blend into a uniform tint. */
+static void r_banded_tri(const float p[6], const float phase[3], uint32_t bright, unsigned shade, int ya, int yb) {
+    float dx1 = p[2] - p[0], dy1 = p[3] - p[1], dx2 = p[4] - p[0], dy2 = p[5] - p[1];
+    float det = dx1 * dy2 - dy1 * dx2;
+    if (fabsf(det) < 0.5f) return;
+    float v1 = phase[1] - phase[0], v2 = phase[2] - phase[0];
+    float dx = (v1 * dy2 - v2 * dy1) / det, dy = (dx1 * v2 - dx2 * v1) / det, base = phase[0];
+    if (dx < 0) dx = -dx, dy = -dy, base = 0.5f - base;
+    uint32_t rgb = bright & 0xFFFFFFu;
+    uint32_t ink[2] = {bright, shade << 24 | rgb};
+    uint32_t average = ((shade + (bright >> 24)) / 2) << 24 | rgb;
+    int flat = dx * dx + dy * dy > 0.075f;
+    float inv_dx = dx >= 1e-5f ? 1 / dx : 0, width = 0.5f * inv_dx;
+    float low[3], high[3], slope[3];
+    for (int i = 0, j = 2; i < 3; j = i++) {
+        float ay = p[2 * i + 1], by = p[2 * j + 1];
+        low[i] = fminf(ay, by), high[i] = fmaxf(ay, by);
+        slope[i] = ay == by ? 0 : (p[2 * j] - p[2 * i]) / (by - ay);
+    }
+    for (int y = ya; y < yb; y++) {
+        float py = y + 0.5f, lo = W, hi = 0;
+        for (int i = 0; i < 3; i++) {
+            if (py < low[i] || py >= high[i]) continue;
+            float x = p[2 * i] + slope[i] * (py - p[2 * i + 1]);
+            lo = fminf(lo, x), hi = fmaxf(hi, x);
+        }
+        int x = (int)ceilf(fmaxf(0, lo) - 0.5f), end = (int)ceilf(fminf(W, hi) - 0.5f);
+        if (x >= end) continue;
+        if (flat) { span(y, x, end - 1, average); continue; }
+        float v = base + (x + 0.5f - p[0]) * dx + (py - p[1]) * dy;
+        int band = (int)floorf(2 * v);
+        if (!inv_dx) { span(y, x, end - 1, ink[band & 1]); continue; }
+        float edge = x + ((band + 1) * 0.5f - v) * inv_dx;
+        for (; x < end; band++, edge += width) {
+            int next = (int)ceilf(fminf(end, edge));
+            if (next <= x) next = x + 1;
+            span(y, x, next - 1, ink[band & 1]);
+            x = next;
+        }
+    }
 }
-static void r_rrect(int x0, int y0, int x1, int y1, float rad, float bw, uint32_t c, int ya, int yb) {
-    float fx0 = (float)x0, fy0 = (float)y0, fx1 = (float)x1, fy1 = (float)y1;
-    for (int y = y0 < ya ? ya : y0; y < y1 && y < yb; y++) {
-        float py = y + 0.5f, qy = fmaxf(fy0 + rad - py, py - (fy1 - rad));
-        float ta = rr_ext(qy, rad, 0.5f), ti = rr_ext(qy, rad, bw > 0 ? -bw - 0.5f : -0.5f);
-        if (ta < -1e29f) continue;
-        int xa = (int)ceilf(fx0 + rad - ta - 0.5f), xb = (int)floorf(fx1 - rad + ta - 0.5f);
+
+#define PANEL_CUT 36 /* px, the cut corners of the big panels */
+/* The look's panel: the rectangle [x0,x1) x [y0,y1) with its top left and bottom right corners cut off at 45 degrees,
+   cut px along each side (0: a plain rectangle); border bw > 0 draws only a border of that width, inside the edge.
+   Per row, the pixels well inside are a run (span) and only those near the edge get the distance maths. */
+static int panel_row(const int *r, float cut, float py, float s, float *a, float *b) { /* the part of a row (x from a to b) within signed distance s; 0: none */
+    float up = py - r[1], dn = r[3] - py, sl = s * (float)M_SQRT2;
+    if (up < -s || dn < -s) return 0;
+    *a = r[0] + fmaxf(-s, cut - up - sl), *b = r[2] - fmaxf(-s, cut - dn - sl);
+    return 1;
+}
+static void r_panel(const int *r, float cut, float bw, uint32_t c, int ya, int yb) {
+    for (int y = r[1] < ya ? ya : r[1]; y < r[3] && y < yb; y++) {
+        float py = y + 0.5f, up = py - r[1], dn = r[3] - py, a, b;
+        if (!panel_row(r, cut, py, 0.5f, &a, &b)) continue;
+        int xa = (int)ceilf(a - 0.5f), xb = (int)floorf(b - 0.5f);
         int ia = 1, ib = 0; /* bw > 0: nothing to draw in there; else: full coverage */
-        if (ti > -1e29f) ia = (int)ceilf(fx0 + rad - ti - 0.5f), ib = (int)floorf(fx1 - rad + ti - 0.5f);
-        if (xa < x0) xa = x0;
-        if (xb > x1 - 1) xb = x1 - 1;
+        if (panel_row(r, cut, py, bw > 0 ? -bw - 0.5f : -0.5f, &a, &b)) ia = (int)ceilf(a - 0.5f), ib = (int)floorf(b - 0.5f);
+        if (xa < r[0]) xa = r[0];
+        if (xb > r[2] - 1) xb = r[2] - 1;
         if (xa < 0) xa = 0;
         if (xb > W - 1) xb = W - 1;
         if (bw <= 0 && ia <= ib) span(y, ia > xa ? ia : xa, ib < xb ? ib : xb, c);
         for (int x = xa; x <= xb; x++) {
             if (x >= ia && x <= ib) { x = ib; continue; }
-            float px = x + 0.5f, qx = fmaxf(fx0 + rad - px, px - (fx1 - rad));
-            float sd = qx > 0 && qy > 0 ? sqrtf(qx * qx + qy * qy) - rad : fmaxf(qx, qy) - rad; /* < 0 inside */
-            put(x, y, c, cov255(bw > 0 ? fminf(0.5f - sd, sd + bw + 0.5f) : 0.5f - sd));
+            float lf = x + 0.5f - r[0], rt = r[2] - x - 0.5f;
+            float in = fminf(fminf(fminf(lf, rt), fminf(up, dn)), (fminf(lf + up, rt + dn) - cut) * (float)M_SQRT1_2); /* how far inside */
+            put(x, y, c, cov255(bw > 0 ? fminf(in + 0.5f, bw + 0.5f - in) : in + 0.5f));
         }
     }
 }
@@ -1662,14 +1932,17 @@ static void r_text(int x, int y, int sc, uint32_t c, const char *s, int ya, int 
 }
 
 /* ---------------- the list of shapes, and the threads that draw it ---------------- */
-enum { OP_LINE, OP_DISC, OP_TRI, OP_RRECT, OP_TEXT };
+enum { OP_LINE, OP_DISC, OP_TRI, OP_PANEL, OP_TEXT, OP_BAND };
 typedef struct {
     uint8_t kind;
     int16_t y0, y1;   /* the rows it can touch, y0 to y1 */
     int32_t ref;      /* its edge in g_edges, or its text in g_chars; -1: none */
     uint32_t c;
     float f[6];
-    int32_t i[4];
+    union {
+        int32_t i[4];
+        struct { float phase[3]; unsigned shade; } band;
+    };
 } op_t;
 #define MAXEDGE 256
 static op_t *g_ops;
@@ -1710,9 +1983,17 @@ static void tri(float ax, float ay, float bx, float by, float cx, float cy, uint
     op_t *o = op_add(OP_TRI, floorf(fminf(ay, fminf(by, cy))) - 3, ceilf(fmaxf(ay, fmaxf(by, cy))) + 3, c);
     if (o) o->f[0] = ax, o->f[1] = ay, o->f[2] = bx, o->f[3] = by, o->f[4] = cx, o->f[5] = cy;
 }
-static void rrect(int x0, int y0, int x1, int y1, float rad, float bw, uint32_t c) {
-    op_t *o = op_add(OP_RRECT, (float)y0, (float)y1, c);
-    if (o) o->i[0] = x0, o->i[1] = y0, o->i[2] = x1, o->i[3] = y1, o->f[0] = rad, o->f[1] = bw;
+FOR_ADDONS static void banded_tri(const float a[3], const float b[3], const float c[3], uint32_t bright, unsigned shade) {
+    float left = fminf(a[0], fminf(b[0], c[0])), right = fmaxf(a[0], fmaxf(b[0], c[0]));
+    if (right <= 0 || left >= W) return;
+    op_t *o = op_add(OP_BAND, floorf(fminf(a[1], fminf(b[1], c[1]))), ceilf(fmaxf(a[1], fmaxf(b[1], c[1]))), bright);
+    if (!o) return;
+    o->f[0] = a[0], o->f[1] = a[1], o->f[2] = b[0], o->f[3] = b[1], o->f[4] = c[0], o->f[5] = c[1];
+    o->band.phase[0] = a[2], o->band.phase[1] = b[2], o->band.phase[2] = c[2], o->band.shade = shade;
+}
+static void panel(int x0, int y0, int x1, int y1, float cut, float bw, uint32_t c) {
+    op_t *o = op_add(OP_PANEL, (float)y0, (float)y1, c);
+    if (o) o->i[0] = x0, o->i[1] = y0, o->i[2] = x1, o->i[3] = y1, o->f[0] = cut, o->f[1] = bw;
 }
 static void text(int x, int y, int sc, uint32_t c, const char *s) {
     size_t n = strlen(s) + 1;
@@ -1728,7 +2009,7 @@ static void line(int x0, int y0, int x1, int y1, int th, uint32_t c) {
 }
 static void disc(int cx, int cy, int r, uint32_t c) { discf(cx + 0.5f, cy + 0.5f, (r < 1 ? 1 : r) + 0.5f, c); }
 FOR_ADDONS static void dot(int x, int y, int th, uint32_t c) { discf(x + 0.5f, y + 0.5f, th * 0.5f + 0.5f, c); }
-FOR_ADDONS static void rect(int x0, int y0, int x1, int y1, uint32_t c) { rrect(x0, y0, x1, y1, 0, 0, c); }
+FOR_ADDONS static void rect(int x0, int y0, int x1, int y1, uint32_t c) { panel(x0, y0, x1, y1, 0, 0, c); }
 
 #define STRIP 40
 #define MAXTHREADS 4
@@ -1746,7 +2027,8 @@ static void draw_strip(int ya, int yb) {
         case OP_LINE: r_line(f[0], f[1], f[2], f[3], f[4], o->c, o->ref < 0 ? 0 : &g_edges[o->ref], ya, yb); break;
         case OP_DISC: r_disc(f[0], f[1], f[2], o->c, ya, yb); break;
         case OP_TRI: r_tri(f[0], f[1], f[2], f[3], f[4], f[5], o->c, ya, yb); break;
-        case OP_RRECT: r_rrect(o->i[0], o->i[1], o->i[2], o->i[3], f[0], f[1], o->c, ya, yb); break;
+        case OP_BAND: r_banded_tri(f, o->band.phase, o->c, o->band.shade, o->y0 > ya ? o->y0 : ya, o->y1 + 1 < yb ? o->y1 + 1 : yb); break;
+        case OP_PANEL: r_panel(o->i, f[0], f[1], o->c, ya, yb); break;
         default: r_text(o->i[0], o->i[1], o->i[2], o->c, g_chars + o->ref, ya, yb); break;
         }
     }
@@ -1941,8 +2223,8 @@ static int draw_far_course(void) {
     if (m < 995) snprintf(s, sizeof(s), "%s  %.0f M", nm, m);
     else snprintf(s, sizeof(s), m < 9950 ? "%s  %.1f KM" : "%s  %.0f KM", nm, m / 1000);
     int hw = text_w(3, s) / 2 + 9, y = (int)v - 28;
-    rrect((int)u - hw, y - 27, (int)u + hw, y + 6, 4.5f, 0, 0x960C1014u);
-    rrect((int)u - hw, y - 27, (int)u + hw, y + 6, 4.5f, 1.8f, UI(0xFF));
+    panel((int)u - hw, y - 27, (int)u + hw, y + 6, 8, 0, 0x960C1014u);
+    panel((int)u - hw, y - 27, (int)u + hw, y + 6, 8, 1.8f, UI(0xFF));
     text((int)u - text_w(3, s) / 2, y - 21, 3, 0xFFFFFFFFu, s);
     return 1;
 }
@@ -2022,8 +2304,8 @@ static void draw_gates(double t, int *next_dist_m) {
             int sc = dist < 15 ? 6 : dist < 50 ? 4 : 3;
             if (step < 3) { /* the next three on a plate in the gate's colour */
                 int hw = text_w(sc, s) / 2 + 3 * sc, pad = 2 * sc;
-                rrect(u - hw, v - 7 * sc - pad, u + hw, v + pad, 1.5f * sc, 0, (la * 150 / 255) << 24 | 0x0C1014u);
-                rrect(u - hw, v - 7 * sc - pad, u + hw, v + pad, 1.5f * sc, 0.6f * sc, la << 24 | rgb);
+                panel(u - hw, v - 7 * sc - pad, u + hw, v + pad, 2.75f * sc, 0, (la * 150 / 255) << 24 | 0x0C1014u);
+                panel(u - hw, v - 7 * sc - pad, u + hw, v + pad, 2.75f * sc, 0.6f * sc, la << 24 | rgb);
             }
             text(u - text_w(sc, s) / 2, v - 7 * sc, sc, (uint32_t)LAD_N[step] << 24 | (step ? 0xE0E0E0u : 0xFFFFFFu), s);
         }
@@ -2067,6 +2349,95 @@ static void draw_ghost(double t) {
 
 static void text_c(int y, int sc, uint32_t c, const char *s) { text(W / 2 - text_w(sc, s) / 2, y, sc, c, s); }
 
+#define HUD_INK 0xF0EDF6F8u
+#define HUD_RAIL 0xB8BED5E0u
+/* Keep the footer above the stock goggles' bottom readouts. */
+#define HUD_FOOT_Y (H - 186)
+
+static void hud_footer(const char *left, uint32_t left_color, const char *middle, uint32_t middle_color,
+                       const char *right, uint32_t right_color) {
+    const char *fields[] = {left, middle, right};
+    const uint32_t colors[] = {left_color, middle_color, right_color};
+    int width[3], content[3], count = 0, total = 0;
+    for (; count < 3 && fields[count]; count++) {
+        content[count] = text_w(4, fields[count]);
+        width[count] = content[count] + 48;
+        if (width[count] < 140) width[count] = 140;
+        total += width[count];
+    }
+    int x = (W - total) / 2, y = HUD_FOOT_Y;
+    panel(x, y, x + total, y + 44, 18, 0, 0x700C1014u);
+    panel(x, y, x + total, y + 44, 18, 2, HUD_RAIL);
+    for (int i = 0; i < count; i++) {
+        if (i) linef(x, y + 8, x, y + 36, 2, HUD_RAIL);
+        text(x + (width[i] - content[i]) / 2, y + 10, 4, colors[i], fields[i]);
+        x += width[i];
+    }
+}
+
+static void hud_mark(float ax, float ay, float bx, float by, uint32_t color) {
+    linef(ax, ay, bx, by, 4, 0x800C1014u);
+    linef(ax, ay, bx, by, 2, color);
+}
+
+static void hud_heading(void) {
+    const int cx = W / 2, y = 96;
+    float heading = fwd_hdg() * 180 / (float)M_PI;
+    int first = (int)ceilf((heading - 53) / 5), last = (int)floorf((heading + 53) / 5);
+    char current[12];
+    snprintf(current, sizeof(current), "%03d", ((int)lrintf(heading) + 360) % 360);
+    int current_width = text_w(5, current);
+    for (int k = first; k <= last; k++) {
+        float x = cx + (k * 5 - heading) * 9;
+        if (fabsf(x - cx) < 11) continue;
+        int major = k % 2 == 0;
+        hud_mark(x, y, x, y + (major ? 15 : 8), HUD_RAIL);
+        if (major) {
+            char value[12];
+            snprintf(value, sizeof(value), "%03d", (k * 5 + 360) % 360);
+            int width = text_w(3, value);
+            if (fabsf(x - cx) >= (current_width + width) * 0.5f + 12)
+                text((int)lrintf(x) - width / 2, y - 26, 3, HUD_INK, value);
+        }
+    }
+    text_c(y - 36, 5, HUD_INK, current);
+    hud_mark(cx, y + 1, cx - 9, y + 17, HUD_INK);
+    hud_mark(cx - 9, y + 17, cx + 9, y + 17, HUD_INK);
+    hud_mark(cx + 9, y + 17, cx, y + 1, HUD_INK);
+}
+
+static void hud_bracket(int cx, const char *value, uint32_t color) {
+    const int y = H / 2, half_h = 28;
+    int width = text_w(5, value), half_w = width / 2 + 26;
+    if (half_w < 106) half_w = 106;
+    for (int side = -1; side <= 1; side += 2) {
+        int x = cx + side * half_w, corner = x - side * 9, tip = x - side * 20;
+        hud_mark(tip, y - half_h, corner, y - half_h, color);
+        hud_mark(corner, y - half_h, x, y - half_h + 9, color);
+        hud_mark(x, y - half_h + 9, x, y + half_h - 9, color);
+        hud_mark(x, y + half_h - 9, corner, y + half_h, color);
+        hud_mark(corner, y + half_h, tip, y + half_h, color);
+    }
+    hud_mark(cx - 12, y - 50, cx + 12, y - 50, HUD_RAIL);
+    hud_mark(cx - 12, y + 50, cx + 12, y + 50, HUD_RAIL);
+    text(cx - width / 2, y - 15, 5, color, value);
+}
+
+static void draw_flight_hud(double t, int cam) {
+    const int margin = 215;
+    char value[24];
+    if (!cam && g_have_off && g_qn && t - g_qs[g_qhead].t <= 1) hud_heading();
+    if (g_fn && t - g_fs[g_fhead].t <= 1.5) {
+        snprintf(value, sizeof(value), "%d KMH", (int)lrintf(g_speed * 3.6f));
+        hud_bracket(margin, value, HUD_INK);
+    }
+    if (g_pos_ok) {
+        int feet = (int)lrintf(-g_pos[2] * 3.28084f);
+        snprintf(value, sizeof(value), "%d FT", feet);
+        hud_bracket(W - margin, value, feet > 180 ? 0xFFFF4040u : HUD_INK);
+    }
+}
+
 /* circle of radius r round c (from the camera), in the plane of the unit vectors a and b */
 static void circle3n(const float c[3], const float a[3], const float b[3], float r, int th, uint32_t col, int n) {
     float p0[3], p1[3];
@@ -2103,12 +2474,12 @@ static void draw_rings(double t) {
         float c[3], rt[3] = {-sinf(r->hdg), cosf(r->hdg), 0};
         for (int j = 0; j < 3; j++) c[j] = r->c[j] - g_pos[j];
         float d = sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
-        if (k) { circle3(c, rt, up, RING_R, 4, 0x7020A0D0u); continue; }
+        if (k) { circle3(c, rt, up, r->radius, 4, 0x7093BACCu); continue; }
         memcpy(c0, c, 12);
-        circle3(c, rt, up, RING_R, d < 10 ? 12 : d < 40 ? 9 : 6, t - g_ring_flash_t < 0.3 ? 0xFFFFFFFFu : 0xFF20D0FFu);
-        circle3(c, rt, up, RING_R * 0.15f, 3, 0xA020D0FFu); /* the centre */
+        circle3(c, rt, up, r->radius, d < 10 ? 12 : d < 40 ? 9 : 6, t - g_ring_flash_t < 0.3 ? 0xFFFFFFFFu : 0xE0CFE8F3u);
+        circle3(c, rt, up, r->radius * 0.15f, 3, UI(0xF0)); /* the bullseye */
     }
-    edge_arrow(c0, 0xE020D0FFu);
+    edge_arrow(c0, UI(0xE0));
 }
 
 
@@ -2123,7 +2494,7 @@ static void score_str(char *s, size_t n, int mode, float v) {
 static int g_menu; /* the goggles menu is open (see core_key) */
 
 /* countdown, GO, the results panel, and how to start */
-static void draw_overlay(double t) {
+static void draw_overlay(double t, int cam) {
     char s[64], a[16];
     if (g_run == RUN_COUNT) {
         int k = (int)CD_SEC - (int)floor(t - g_cd_t0);
@@ -2135,12 +2506,12 @@ static void draw_overlay(double t) {
         text_c(H / 2 - 240, 22, 0xFF40FF60u, "GO");
         return;
     }
-    int panel = g_run == RUN_DONE && t - g_done_t < RESULT_SEC;
-    if (panel) {
+    int results = g_run == RUN_DONE && t - g_done_t < RESULT_SEC;
+    if (results) {
         int x0 = W / 2 - 470, x1 = W / 2 + 470, y0 = 250, y1 = 790;
         uint32_t acc = g_score_pb ? 0xFFFFD020u : UI(0xFF);
-        rrect(x0, y0, x1, y1, 26, 0, 0xC00C1014u);
-        rrect(x0, y0, x1, y1, 26, 3, acc);
+        panel(x0, y0, x1, y1, PANEL_CUT, 0, 0xC00C1014u);
+        panel(x0, y0, x1, y1, PANEL_CUT, 3, acc);
         text_c(y0 + 40, 6, 0xFFFFFFFFu, AM->done_now ? AM->done_now() : AM->done);
         score_str(s, sizeof(s), g_mode, g_score);
         text_c(y0 + 130, 13, acc, s);
@@ -2169,61 +2540,81 @@ static void draw_overlay(double t) {
         text_c(y1 - 50, 3, 0xC0FFFFFFu, "MENU: DOUBLE PRESS BACK");
         return;
     }
-    if ((g_run == RUN_IDLE || g_run == RUN_DONE) && g_mode != MODE_FREE && g_mode != MODE_TRAIN && !g_menu)
-        text_c(H - 230, 3, 0xC0FFFFFFu, "MENU: DOUBLE PRESS BACK");
+    if ((g_run == RUN_IDLE || g_run == RUN_DONE) && !g_menu && !cam) {
+        if (g_mode == MODE_FREE) {
+            if (!g_ng && !g_course_pending) text_c(H - 230, 3, 0xC0FFFFFFu, "DROP OR LOAD GATES FROM THE MENU");
+        } else {
+            const char *help = AM->opt_help ? AM->opt_help(AM->opt) : AM->help;
+            text_c(H - 266, 3, 0xC0FFFFFFu, help ? help : AM->help);
+            text_c(H - 230, 3, UI(0xFF), "PRESS RC DIAL OR GOGGLES 5D TO START");
+        }
+    }
 }
 
-static void draw_hud(double t, int next_dist_m) {
-    char s[64], a[16], b[16];
-    int y = 30;
+static void draw_course_footer(double t, int next_dist_m) {
+    char progress[32], clock[24], detail[64];
+    int race = g_mode == MODE_RACE;
+    if (race && g_run != RUN_GO) {
+        if (g_run == RUN_DONE) return;
+        if (ROUTE) g_route->race_line(0, -1, detail, sizeof(detail));
+        else snprintf(detail, sizeof(detail), "%d GATE%s   %d LAP%s", g_ng, g_ng == 1 ? "" : "S",
+                      g_race_laps, g_race_laps > 1 ? "S" : "");
+        hud_footer(detail, HUD_INK, NULL, 0, NULL, 0);
+        return;
+    }
+    if (race && !ROUTE) {
+        int lap = g_laps + 1 > g_race_laps ? g_race_laps : g_laps + 1;
+        snprintf(progress, sizeof(progress), "LAP %d/%d", lap, g_race_laps);
+    } else {
+        snprintf(progress, sizeof(progress), "%s %d", lap_word(0), g_laps + 1);
+    }
+    if (race || g_lap_on) fmt_time(clock, sizeof(clock), t - (race ? g_run_t0 : g_lap_t0));
+    else snprintf(clock, sizeof(clock), "-:--.-");
+    uint32_t color = HUD_INK;
+    if (t - g_last_split_at < 2.0) {
+        snprintf(detail, sizeof(detail), "SPLIT %+.2f", g_last_split);
+        if (g_last_split < -0.005f) color = 0xFF40FF60u;
+        else if (g_last_split > 0.005f) color = 0xFFFF5050u;
+    } else if (race && ROUTE) {
+        g_route->race_line(1, next_dist_m, detail, sizeof(detail));
+    } else if (next_dist_m >= 0) {
+        snprintf(detail, sizeof(detail), "GATE %d/%d   %d M", g_next + 1, g_ng, next_dist_m);
+    } else {
+        snprintf(detail, sizeof(detail), "GATE %d/%d", g_next + 1, g_ng);
+    }
+    hud_footer(progress, HUD_INK, clock, HUD_INK, detail, color);
+}
+
+static void draw_hud(double t, int next_dist_m, int cam) {
+    char s[64], a[16];
+    int y = 130;
     if (g_mode == MODE_RACE && ROUTE) snprintf(s, sizeof(s), "%s", g_route->race);
     else if (g_mode == MODE_RACE) snprintf(s, sizeof(s), "RACE %d LAP%s", g_race_laps, g_race_laps > 1 ? "S" : "");
-    else if (AM->nopt) snprintf(s, sizeof(s), "%s: %s", AM->tag, AM->opt_title[AM->opt]);
+    else if (AM->nopt) snprintf(s, sizeof(s), "%s: %s", AM->tag, AM->opt_title[mode_opt() - 1]);
     else snprintf(s, sizeof(s), "%s", AM->tag);
+    if (g_mode == MODE_RACE && (g_start_difficulty || g_difficulty))
+        snprintf(s + strlen(s), sizeof(s) - strlen(s), "  %s", race_level_names[g_start_difficulty ? g_start_difficulty : g_difficulty]);
     if (s[0]) text(60, 54, 3, 0xC0FFFFFFu, s);
     int going = g_run == RUN_GO;
     float *pb = chal_pb();
     switch (g_mode) {
     case MODE_FREE:
     case MODE_TRAIN:
-        if (!g_ng) { text_c(y, 3, UI(0xFF), "NO GATES OUT.  PICK A COURSE IN THE MENU"); break; }
-        if (g_lap_on) fmt_time(a, sizeof(a), t - g_lap_t0); else snprintf(a, sizeof(a), "-:--.-");
-        if (g_best > 0) { fmt_time(b, sizeof(b), g_best); snprintf(s, sizeof(s), "%s %s  BEST %s", lap_word(0), a, b); }
-        else snprintf(s, sizeof(s), "%s %s", lap_word(0), a);
-        text_c(y, 4, 0xFFFFFFFFu, s);
-        y += 40;
-        if (next_dist_m >= 0) snprintf(s, sizeof(s), "GATE %d/%d  %d M", g_next + 1, g_ng, next_dist_m);
-        else snprintf(s, sizeof(s), "GATE %d/%d", g_next + 1, g_ng);
-        text_c(y, 3, UI(0xFF), s);
-        y += 32;
-        break;
     case MODE_RACE:
-        if (going) {
-            fmt_time(a, sizeof(a), t - g_run_t0);
-            text_c(y, 6, 0xFFFFFFFFu, a);
-            y += 56;
-            int lap = g_laps + 1 > g_race_laps ? g_race_laps : g_laps + 1;
-            if (ROUTE) g_route->race_line(1, next_dist_m, s, sizeof(s));
-            else if (next_dist_m >= 0) snprintf(s, sizeof(s), "LAP %d/%d   GATE %d/%d  %d M", lap, g_race_laps, g_next + 1, g_ng, next_dist_m);
-            else snprintf(s, sizeof(s), "LAP %d/%d   GATE %d/%d", lap, g_race_laps, g_next + 1, g_ng);
-            text_c(y, 3, UI(0xFF), s);
+        if (g_ng) draw_course_footer(t, next_dist_m);
+        else if (g_mode != MODE_FREE) {
+            text_c(y, 3, UI(0xFF), "NO GATES OUT.  PICK A COURSE IN THE MENU");
             y += 32;
-        } else if (g_run != RUN_DONE) {
-            if (ROUTE) g_route->race_line(0, -1, s, sizeof(s));
-            else snprintf(s, sizeof(s), "%d GATE%s  %d LAP%s", g_ng, g_ng == 1 ? "" : "S", g_race_laps, g_race_laps > 1 ? "S" : "");
-            text_c(y, 4, 0xFFFFFFFFu, s);
-            y += 40;
         }
         break;
     case MODE_RINGS:
         if (going) {
             fmt_time(a, sizeof(a), g_rings_clock);
-            text_c(y, 6, g_rings_clock < 5 ? 0xFFFF4040u : 0xFFFFFFFFu, a);
-            y += 56;
+            snprintf(s, sizeof(s), "RINGS %d", g_rings_n);
             float c[3] = {g_ring[0].c[0] - g_pos[0], g_ring[0].c[1] - g_pos[1], g_ring[0].c[2] - g_pos[2]};
-            snprintf(s, sizeof(s), "RINGS %d   NEXT %d M", g_rings_n, (int)lrintf(sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])));
-            text_c(y, 3, 0xFF20D0FFu, s);
-            y += 32;
+            char next[24];
+            snprintf(next, sizeof(next), "NEXT %d M", (int)lrintf(sqrtf(c[0] * c[0] + c[1] * c[1] + c[2] * c[2])));
+            hud_footer(a, g_rings_clock < 5 ? 0xFFFF4040u : HUD_INK, s, HUD_INK, next, HUD_INK);
         }
         break;
     default:
@@ -2238,23 +2629,20 @@ static void draw_hud(double t, int next_dist_m) {
         y += 32;
     }
     for (int i = 0; i < g_naddon; i++) if (g_addons[i]->hud_any) y = g_addons[i]->hud_any(t, y);
-    if (g_fn) { /* speed, left side, opposite the height */
-        snprintf(s, sizeof(s), "%d KMH", (int)lrintf(g_speed * 3.6f));
-        text(60, H / 2 + 90, 4, 0xD0FFFFFFu, s);
-    }
-    if (g_pos_ok) { /* height in feet, right side, against the 200 ft limit */
-        int ft = (int)lrintf(-g_pos[2] * 3.28084f);
-        snprintf(s, sizeof(s), "%d FT", ft);
-        text(W - 60 - text_w(4, s), H / 2 + 90, 4, ft > 180 ? 0xFFFF4040u : 0xD0FFFFFFu, s);
+    draw_flight_hud(t, cam);
+    if ((g_mode == MODE_FREE || g_mode == MODE_TRAIN) && g_ng && g_best > 0) {
+        fmt_time(a, sizeof(a), g_best);
+        snprintf(s, sizeof(s), "BEST %s", a);
+        text(108, H / 2 + 78, 3, 0xFFFFD020u, s);
     }
     if ((g_mode == MODE_TRAIN || g_mode == MODE_RACE) && g_nhist) { /* recent laps, left, best in yellow */
-        int ly = H / 2 + 150;
-        text(60, ly, 3, 0xA0FFFFFFu, lap_word(2));
+        int ly = H / 2 + 113;
+        text(108, ly, 3, 0xA0FFFFFFu, lap_word(2));
         for (int i = 0; i < g_nhist; i++) {
             ly += 30;
             fmt_time(a, sizeof(a), g_hist[i]);
             int best = g_best > 0 && fabs(g_hist[i] - g_best) < 0.006;
-            text(60, ly, 3, best ? 0xFFFFD020u : i == 0 ? 0xFFFFFFFFu : 0xA0D0D0D0u, a);
+            text(108, ly, 3, best ? 0xFFFFD020u : i == 0 ? 0xFFFFFFFFu : 0xA0D0D0D0u, a);
         }
     }
     if (g_sub[0] && t - g_sub_t < 2.0) text_c(H / 2 + 200, 5, g_sub_col, g_sub);
@@ -2271,6 +2659,7 @@ static void draw_hud(double t, int next_dist_m) {
 #define MENU_IDLE 15.0
 #define SYNC_IDLE 90.0
 #define MENU_DBL 0.6
+#define DIAL_TAP 0.5
 #define MENU_DROP_M 10 /* a gate right where the drone is stands round the pilot, out of sight */
 #define SYNC_STEP 0.005
 #define SYNC_MAX 0.250
@@ -2287,6 +2676,7 @@ static void cam_set(double t, int to, const char *why) {
 /* passthrough: the camera full screen with the drone's video in the window, or back to what it was */
 static double g_cam_t = -10;
 void core_passthrough(double t, const char *why) {
+    g_dial_start = g_dial_waiting = g_enter_start = 0;
     if (!core_pip || t - g_cam_t < 0.4) return; /* one wish told twice */
     g_cam_t = t;
     cam_set(t, core_pip(-1) == 2 ? g_cam_before : 2, why);
@@ -2294,16 +2684,28 @@ void core_passthrough(double t, const char *why) {
 }
 
 /* MI_FLAG: a mode's own setting (gg_addon.flag_label) */
-enum { MI_MODE, MI_OPT, MI_FLAG, MI_COURSE, MI_ACTION, MI_SYNC, MI_PIP, MI_QUIT, MI_CLOSE, MI_N };
+enum { MI_MODE, MI_RACE_COURSE, MI_OPT, MI_DIFFICULTY, MI_FLAG, MI_DIAMETER, MI_COURSE, MI_ACTION, MI_SYNC, MI_PIP, MI_QUIT, MI_CLOSE, MI_N };
 /* the course library, read again each time the menu opens */
 static char g_lib_name[CORE_MAXCOURSES][CORE_COURSE_NAME], g_lib_path[CORE_MAXCOURSES][CORE_COURSE_PATH];
 static int g_lib_n, g_lib_sel, g_lib_moved; /* moved: the pilot changed the COURSE row since the menu opened */
+#include "race_library.h"
+#include "race_variants.h"
+#include "race_layout.h"
+static int g_menu_difficulty;
 static int g_menu_sel, g_menu_mode, g_menu_laps = 3, g_quit_arm, g_quit, g_syncing;
 static int g_menu_opt[MAXMODE], g_menu_flag[MAXMODE]; /* what each mode's list and setting show */
+static int g_menu_area;
 #define MM (g_modes[g_menu_mode]) /* the mode the menu shows */
 static double g_menu_t, g_back_up_t = -10;
 
 int core_menu_open(void) { return g_menu; }
+static int camera_full(void) { return core_pip && core_pip(-1) == 2; }
+static void dial_edge(double t, int down) {
+    if (g_rc_dial_down == down) return;
+    g_rc_dial_down = down;
+    if (!down || (!g_menu && g_run == RUN_GO && !camera_full()))
+        for (int i = 0; i < g_naddon; i++) if (g_addons[i]->dial) g_addons[i]->dial(t, down);
+}
 void core_dial(double t, int there) {
     if (there == g_dial_there) return;
     printf("dial: %s\n", there ? "there" : "gone");
@@ -2311,13 +2713,18 @@ void core_dial(double t, int there) {
     for (int i = 0; i < g_naddon; i++) if (g_addons[i]->dial_auto) au |= g_addons[i]->dial_auto();
     if (g_rec) fprintf(g_rec, "M %.3f dial %d %d\n", t - g_rec_t0, there, au); /* for the replay */
     g_dial_there = there;
-    if (!there) g_dial_down = 0;
+    if (!there) {
+        g_dial_start = g_dial_waiting = 0;
+        dial_edge(t, 0);
+    }
 }
+static int can_start_from_controls(void);
 /* not let go while it is held, or DJI would get half a press */
 int core_dial_wanted(void) {
     static int on;
-    int mine = AM->wants_dial && AM->wants_dial();
-    return on = mine || (on && g_dial_down);
+    int mine = !camera_full() && AM->wants_dial && AM->wants_dial();
+    /* Core leaves the dial with DJI to retain the double-click passthrough gesture. */
+    return on = mine || (g_naddon && can_start_from_controls()) || (on && g_rc_dial_down);
 }
 int core_quit(void) { return g_quit; }
 static int run_on(void) { return g_mode != MODE_FREE && (g_run == RUN_COUNT || g_run == RUN_GO); }
@@ -2331,7 +2738,13 @@ static int menu_has_opt(void) {
     }
 }
 
-static int menu_row(int i) { return i == MI_OPT ? menu_has_opt() : i == MI_FLAG ? MM->flag_label != NULL : 1; } /* is it there */
+static int menu_row(int i) { /* is it there */
+    if (i == MI_RACE_COURSE || i == MI_DIFFICULTY) return g_menu_mode == MODE_RACE;
+    if (i == MI_COURSE) return g_menu_mode != MODE_RACE;
+    if (i == MI_DIAMETER) return g_menu_mode > MODE_RACE;
+    if (i == MI_ACTION) return g_menu_mode == MODE_FREE || (g_menu_mode == g_mode && run_on());
+    return i == MI_OPT ? menu_has_opt() : i == MI_FLAG ? MM->flag_label != NULL : 1;
+}
 
 static void menu_close(double t, const char *why) {
     if (!g_menu) return;
@@ -2362,28 +2775,82 @@ static int menu_mode_changed(void) {
            (MM->flag && g_menu_flag[k] != *MM->flag);
 }
 
+static void menu_courses(void) { /* the courses on the goggles, with the one that is out picked */
+    race_scan_library();
+    g_lib_sel = 0, g_lib_moved = 0;
+    char saved[CORE_COURSE_NAME];
+    const char *name = g_course_name;
+    if (g_course_pending && g_lib_n > 1) saved_course_header(saved), name = saved;
+    for (int i = 0; i < g_lib_n; i++) {
+        if (g_start_course[0] ? !strcmp(g_lib_path[i], g_start_course) : !strcmp(g_lib_name[i], name)) g_lib_sel = i;
+    }
+    g_menu_difficulty = g_start_course[0] ? g_start_difficulty : g_difficulty;
+    if (!g_menu_difficulty && g_lib_n && !strcmp(name, g_lib_name[g_lib_sel]))
+        g_menu_difficulty = race_library_level(g_lib_sel);
+}
 /* the course in the COURSE row is the one that is out (compared by title) */
 static int menu_course_out(void) { return g_ng && g_lib_n && !strcmp(g_lib_name[g_lib_sel], g_course_name); }
 static int menu_gate_mode(void) { return g_menu_mode == MODE_TRAIN || g_menu_mode == MODE_RACE; }
 static int menu_place(double t) {
     printf("menu: course \"%s\" (%s)\n", g_lib_name[g_lib_sel], g_lib_path[g_lib_sel]);
     if (g_rec) fprintf(g_rec, "N %.3f course %s\n", t - g_rec_t0, g_lib_name[g_lib_sel]);
-    return place_track(t, g_lib_path[g_lib_sel]);
+    if (!place_track(t, g_lib_path[g_lib_sel])) return 0;
+    g_start_course[0] = 0;
+    return 1;
 }
-/* Training and racing fly the course the menu shows: it goes out if no gates are, or if the pilot just picked
-   another. Until 2026-12-13 only a press on the COURSE row itself laid it out, and a pilot who saw the title there
-   flew a whole test without a gate. start 0 (the mode was only picked): a course without GPS waits for START RUN,
-   as it is laid out from where the drone then stands. 0: it should be out but could not be placed. */
-static int menu_need_course(double t, int start) {
-    if (!menu_gate_mode() || !g_lib_n || (g_ng && !(g_lib_moved && !menu_course_out()))) return 1;
-    if (!start && !track_is_gps(g_lib_path[g_lib_sel])) return 1;
-    return menu_place(t);
+/* Preview GPS courses immediately. Local courses take their position from the drone at the pilot's start press. */
+static void menu_pick_course(double t) {
+    if (!menu_gate_mode() || !g_lib_n || (g_ng && !g_lib_moved)) return;
+    g_start_course[0] = 0;
+    if (menu_course_out()) return;
+    strcpy(g_start_course, g_lib_path[g_lib_sel]);
+    if (track_is_gps(g_start_course)) menu_place(t);
+}
+
+static int place_start_course(double t) {
+    if (!g_start_course[0]) return 1;
+    printf("start: course %s\n", g_start_course);
+    if (!place_track(t, g_start_course)) return 0;
+    g_start_course[0] = 0;
+    int d = g_start_difficulty;
+    g_start_difficulty = 0;
+    return g_mode != MODE_RACE || race_apply_level(t, d);
+}
+
+static void start_from_controls(double t) {
+    run_abort(t, 1);
+    if ((g_mode == MODE_TRAIN || g_mode == MODE_RACE) && !g_ng && !g_start_course[0]) {
+        menu_courses();
+        if (g_lib_n) strcpy(g_start_course, g_lib_path[g_mode == MODE_RACE ? race_library_root(g_lib_sel) : g_lib_sel]);
+    }
+    if (place_start_course(t)) run_start(t);
 }
 
 static void menu_choose(double t) {
+    if (g_menu_mode == MODE_RACE && (g_menu_sel == MI_MODE || g_menu_sel == MI_RACE_COURSE ||
+                                    g_menu_sel == MI_OPT || g_menu_sel == MI_DIFFICULTY)) {
+        /* Confirm the four Race controls together. Browsing and Back never place a course. */
+        if (g_lib_n) {
+            int root = race_library_root(g_lib_sel);
+            if (root != g_lib_sel && (!g_ng || menu_course_out())) g_lib_moved = 1;
+            g_lib_sel = root;
+            if (g_menu_sel == MI_RACE_COURSE && !(g_ng && !g_from.hash)) g_lib_moved = 1;
+        }
+        menu_apply_mode(t);
+        menu_pick_course(t);
+        if (g_start_course[0]) g_start_difficulty = g_menu_difficulty;
+        else if (!race_apply_level(t, g_menu_difficulty)) { menu_close(t, "level unavailable"); return; }
+        menu_close(t, "race");
+        return;
+    }
     switch (g_menu_sel) {
-    case MI_MODE: menu_apply_mode(t); menu_need_course(t, 0); break;
+    case MI_MODE: menu_apply_mode(t); menu_pick_course(t); break;
     case MI_FLAG: menu_apply_mode(t); break;
+    case MI_DIAMETER:
+        g_area = g_menu_area;
+        if (g_menu_mode != g_mode) menu_apply_mode(t);
+        printf("menu: %s %d m\n", g_legacy_arena_radius ? "play radius" : "arena diameter", CH_DIAMETERS[g_area]);
+        break;
     case MI_OPT:
         if (g_menu_mode == MODE_FREE || g_menu_mode == MODE_TRAIN) { /* how the laid-out gates are flown */
             if (g_menu_mode != g_mode) menu_apply_mode(t);
@@ -2395,14 +2862,12 @@ static void menu_choose(double t) {
         if (!menu_place(t)) return; /* not placed (it says why in the goggles): stays open */
         break;
     case MI_ACTION:
-        if (run_on() && !menu_mode_changed()) { printf("menu: stop run\n"); run_abort(t, 0); break; }
-        if (menu_mode_changed()) menu_apply_mode(t);
-        if (g_mode == MODE_FREE) drop_gate(t, MENU_DROP_M, "menu");
-        else {
-            printf("menu: start run\n");
-            run_abort(t, 1);
-            if (!menu_need_course(t, 1)) return; /* not placed (it says why in the goggles): stays open */
-            run_start(t);
+        if (g_menu_mode == MODE_FREE) {
+            if (menu_mode_changed()) menu_apply_mode(t);
+            drop_gate(t, MENU_DROP_M, "menu");
+        } else {
+            printf("menu: stop run\n");
+            run_abort(t, 0);
         }
         break;
     case MI_SYNC:
@@ -2425,25 +2890,52 @@ static void menu_choose(double t) {
 }
 
 static int cycle(int v, int n, int by) { return (v + n + by) % n; }
+static int can_start_from_controls(void) {
+    return !g_menu && g_mode != MODE_FREE && !run_on() && !camera_full();
+}
+
 void core_key(double t, int key, int down) {
     if (g_rec) fprintf(g_rec, "U %.3f %d %d\n", t - g_rec_t0, key, down); /* U: goggles button (K is a kill) */
-    if (key == K_DIAL) { /* for the add-ons, the moment it goes down; nothing else */
-        g_dial_there = 1, g_dial_down = down;
-        for (int i = 0; i < g_naddon; i++) if (g_addons[i]->dial) g_addons[i]->dial(t, down);
+    if (key == K_DIAL_LEFT || key == K_DIAL_RIGHT) {
+        if (down == 1 && !g_menu && run_on() && !camera_full() && AM->dial_turn)
+            AM->dial_turn(t, key == K_DIAL_LEFT ? -1 : 1);
         return;
     }
+    if (key == K_DIAL) {
+        if (down != 0 && down != 1) return;
+        g_dial_there = 1;
+        dial_edge(t, down);
+        if (down) {
+            int second = g_dial_waiting && t - g_dial_release_t < MENU_DBL;
+            g_dial_waiting = 0;
+            g_dial_start = !second && can_start_from_controls();
+            g_dial_start_t = t;
+        } else {
+            int start = g_dial_start && t - g_dial_start_t < DIAL_TAP && can_start_from_controls();
+            g_dial_start = 0;
+            if (start && !g_naddon && core_pip) {
+                g_dial_waiting = 1;
+                g_dial_release_t = t;
+            } else if (start) start_from_controls(t);
+        }
+        return;
+    }
+    if (key == K_ENTER && down == 1) g_enter_start = can_start_from_controls();
     if (down) return;                                   /* act on releases only (see above) */
+    int start = key == K_ENTER && g_enter_start;
+    if (key == K_ENTER) g_enter_start = 0;
     if (!g_menu) {
+        if (start && can_start_from_controls()) { start_from_controls(t); return; }
         if (key != K_BACK) return;
         if (t - g_back_up_t < MENU_DBL) {               /* second release of a double press */
             g_menu = 1, g_menu_t = t, g_back_up_t = -10, g_syncing = 0;
+            g_dial_start = g_dial_waiting = g_enter_start = 0;
             g_menu_sel = run_on() ? MI_ACTION : MI_MODE, g_quit_arm = 0; /* in a run the likely wish is to stop it */
             g_menu_mode = g_mode, g_menu_laps = g_race_laps;
+            g_menu_area = g_area;
             if (g_route) g_route->menu_open();
             for (int i = 0; i < g_nmode; i++) g_menu_opt[i] = g_modes[i]->opt, g_menu_flag[i] = g_modes[i]->flag ? *g_modes[i]->flag : 0;
-            g_lib_n = core_courses ? core_courses(g_lib_name, g_lib_path, CORE_MAXCOURSES) : 0;
-            g_lib_sel = 0, g_lib_moved = 0;
-            for (int i = 0; i < g_lib_n; i++) if (!strcmp(g_lib_name[i], g_course_name)) g_lib_sel = i;
+            menu_courses();
             printf("menu: opened (double press of back), %d course%s on the goggles\n", g_lib_n, g_lib_n == 1 ? "" : "s");
             if (g_rec) fprintf(g_rec, "N %.3f open\n", t - g_rec_t0);
             if (core_beep) core_beep(1);
@@ -2468,8 +2960,15 @@ void core_key(double t, int key, int down) {
         break;
     case K_LEFT: case K_RIGHT:
         if (g_menu_sel == MI_MODE) g_menu_mode = cycle(g_menu_mode, g_nmode, by);
+        else if (g_menu_sel == MI_DIFFICULTY) g_menu_difficulty = cycle(g_menu_difficulty, 4, by);
+        else if (g_menu_sel == MI_RACE_COURSE && g_lib_n) {
+            g_lib_sel = race_library_root(g_lib_sel);
+            do g_lib_sel = cycle(g_lib_sel, g_lib_n, by); while (race_library_level(g_lib_sel));
+            g_lib_moved = 1;
+        }
         else if (g_menu_sel == MI_COURSE && g_lib_n) g_lib_sel = cycle(g_lib_sel, g_lib_n, by), g_lib_moved = 1;
         else if (g_menu_sel == MI_FLAG) g_menu_flag[g_menu_mode] = !g_menu_flag[g_menu_mode];
+        else if (g_menu_sel == MI_DIAMETER) g_menu_area = cycle(g_menu_area, N_CH_DIAMETERS, by);
         else if (g_menu_sel == MI_OPT) {
             if (g_menu_mode == MODE_RACE) { g_menu_laps += by; g_menu_laps = g_menu_laps < 1 ? 1 : g_menu_laps > MAXRL ? MAXRL : g_menu_laps; }
             else if (MM->nopt) g_menu_opt[g_menu_mode] = cycle(g_menu_opt[g_menu_mode], MM->nopt, by);
@@ -2487,8 +2986,8 @@ static void draw_menu(double t) {
     char s[80];
     if (g_syncing) {
         int x0 = W / 2 - 430, x1 = W / 2 + 430, y0 = H - 330;
-        rrect(x0, y0, x1, y0 + 118, 22, 0, 0xB80C1014u);
-        rrect(x0, y0, x1, y0 + 118, 22, 3, UI(0xC0));
+        panel(x0, y0, x1, y0 + 118, PANEL_CUT, 0, 0xB80C1014u);
+        panel(x0, y0, x1, y0 + 118, PANEL_CUT, 3, UI(0xC0));
         snprintf(s, sizeof(s), "VIDEO SYNC  < %.0f MS >", g_delay * 1000);
         text_c(y0 + 18, 5, 0xFFFFFFFFu, s);
         text_c(y0 + 62, 3, 0xE0FFFFFFu, "LOOK AT A GATE AND TURN. IT SWINGS WITH YOU: LESS");
@@ -2498,8 +2997,8 @@ static void draw_menu(double t) {
     int x0 = W / 2 - 400, x1 = W / 2 + 400, y0 = 190, row = 62, n = 0;
     for (int i = 0; i < MI_N; i++) n += menu_row(i);
     int y1 = y0 + 116 + n * row, y = y0 + 106;
-    rrect(x0, y0, x1, y1, 26, 0, 0xC80C1014u);
-    rrect(x0, y0, x1, y1, 26, 3, UI(0xC0));
+    panel(x0, y0, x1, y1, PANEL_CUT, 0, 0xC80C1014u);
+    panel(x0, y0, x1, y1, PANEL_CUT, 3, UI(0xC0));
     text_c(y0 + 30, 5, 0xFFFFFFFFu, "GHOSTGATES");
     for (int i = 0; i < MI_N; i++) {
         if (!menu_row(i)) continue;
@@ -2507,43 +3006,57 @@ static void draw_menu(double t) {
         char nm[CORE_COURSE_NAME];
         int pick = 1, changed = 0;
         switch (i) {
-        case MI_MODE: l = "MODE", v = MM->title, changed = g_menu_mode != g_mode; break;
+        case MI_MODE: l = "MODE", v = MM->title; break;
         case MI_OPT:
             if (g_menu_mode == MODE_RACE) { l = "LAPS"; snprintf(nm, sizeof(nm), "%d", g_menu_laps), v = nm, changed = g_menu_laps != g_race_laps; }
             else if (MM->nopt) l = MM->opt_label, v = MM->opt_title[g_menu_opt[g_menu_mode]], changed = g_menu_opt[g_menu_mode] != MM->opt;
             else if (g_route) changed = g_route->menu_row(&l, &v);
             break;
         case MI_FLAG: l = MM->flag_label, v = MM->flag_value[g_menu_flag[g_menu_mode]], changed = g_menu_flag[g_menu_mode] != *MM->flag; break;
-        case MI_COURSE: {
+        case MI_DIAMETER:
+            l = g_legacy_arena_radius ? "PLAY RADIUS" : "ARENA DIAMETER";
+            snprintf(nm, sizeof(nm), "%d M", CH_DIAMETERS[g_menu_area]);
+            v = nm, changed = g_menu_area != g_area;
+            break;
+        case MI_DIFFICULTY:
+            l = "DIFFICULTY", v = race_level_names[g_menu_difficulty];
+            changed = g_menu_difficulty != (g_start_course[0] ? g_start_difficulty : g_difficulty);
+            break;
+        case MI_RACE_COURSE: case MI_COURSE: {
             l = "COURSE", pick = g_lib_n > 0;
+            if (i == MI_RACE_COURSE && g_ng && !g_from.hash && !g_lib_moved && !g_start_course[0]) { v = "MY GATES"; break; }
             if (!g_lib_n) { v = "NONE"; break; }
+            int shown = i == MI_RACE_COURSE ? race_library_root(g_lib_sel) : g_lib_sel;
             int k = 0; /* upper case, cut to fit the row */
-            for (const char *p = g_lib_name[g_lib_sel]; *p && k < (int)sizeof(nm) - 1; p++) nm[k++] = *p >= 'a' && *p <= 'z' ? *p - 32 : *p;
-            nm[k] = 0, changed = !menu_course_out();
+            for (const char *p = g_lib_name[shown]; *p && k < (int)sizeof(nm) - 1; p++) nm[k++] = *p >= 'a' && *p <= 'z' ? *p - 32 : *p;
+            nm[k] = 0;
             while (k > 1 && text_w(5, nm) > x1 - x0 - 380) { nm[--k] = 0; nm[k - 1] = '.'; }
             v = nm;
             break;
         }
-        case MI_ACTION: l = run_on() && !menu_mode_changed() ? "STOP RUN" : g_menu_mode == MODE_FREE ? "DROP GATE AHEAD" : "START RUN"; break;
+        case MI_ACTION: l = g_menu_mode == MODE_FREE ? "DROP GATE AHEAD" : "STOP RUN"; break;
         case MI_SYNC: l = "VIDEO SYNC"; snprintf(nm, sizeof(nm), "%.0f MS", g_delay * 1000), v = nm, pick = 0; break;
         case MI_PIP: l = "CAMERA PIP", v = !core_pip ? "N/A" : (core_pip(-1) == 2 ? g_cam_before : core_pip(-1)) ? "ON" : "OFF", pick = 0; break;
         case MI_QUIT: l = g_quit_arm ? "QUIT: PRESS AGAIN" : "QUIT AR"; break;
         default: l = "CLOSE"; break;
         }
         int sel = i == g_menu_sel, red = i == MI_QUIT && g_quit_arm;
-        if (sel) rrect(x0 + 18, y - 14, x1 - 18, y + 44, 14, 0, red ? 0xFFD01020u : UI(0xFF));
+        if (sel) panel(x0 + 18, y - 14, x1 - 18, y + 44, 18, 0, red ? 0xFFD01020u : UI(0xFF));
         uint32_t c = sel ? (red ? 0xFFFFFFFFu : 0xFF000000u) : 0xFFFFFFFFu;
         text(x0 + 50, y, 5, v && !sel ? 0xFFB0B0B0u : c, l);
         if (v) {
-            if (pick && sel) snprintf(s, sizeof(s), "< %s >", v);
+            if (pick && (sel || (g_menu_mode == MODE_RACE && i <= MI_DIFFICULTY))) snprintf(s, sizeof(s), "< %s >", v);
             else snprintf(s, sizeof(s), "%s", v);
             text(x1 - 50 - text_w(5, s), y, 5, sel ? c : changed ? UI(0xFF) : 0xFFFFFFFFu, s);
         }
         y += row;
     }
+    if (g_menu_sel == MI_DIFFICULTY) return;
     const char *oh = g_menu_sel == MI_OPT && MM->nopt && MM->opt_help ? MM->opt_help(g_menu_opt[g_menu_mode]) : 0;
     const char *h = g_menu_sel == MI_MODE ? MM->help
+                  : g_menu_sel == MI_RACE_COURSE ? "CHOOSE THE COURSE TO RACE"
                   : oh ? oh
+                  : g_menu_sel == MI_DIAMETER ? "CENTRED WHERE YOU START THE RUN"
                   : g_menu_sel == MI_FLAG && MM->flag_help ? MM->flag_help(g_menu_flag[g_menu_mode])
                   : g_menu_sel == MI_COURSE && g_lib_n ? (menu_course_out() ? "THIS COURSE IS OUT" : "NOT OUT YET")
                   : g_menu_sel == MI_ACTION && g_menu_mode == MODE_FREE ? "A GATE 10 M IN FRONT OF YOU"
@@ -2560,10 +3073,15 @@ static void draw_menu(double t) {
 void core_cmd(double t, const char *m) {
     if (g_rec) fprintf(g_rec, "M %.3f %s\n", t - g_rec_t0, m);
     if (!strncmp(m, "clear", 5)) {
+        race_original();
+        g_start_difficulty = 0;
+        g_course_pending = g_gates_pending = 0;
         g_ng = 0;
         g_p2p = 0;
         g_course_name[0] = 0;
+        g_start_course[0] = 0;
         g_from.hash = 0;
+        addons_course_clear();
         course_save();
         race_reset(1);
         printf("cmd clear: no gates\n");
@@ -2571,7 +3089,7 @@ void core_cmd(double t, const char *m) {
     } else if (!strncmp(m, "drop", 4)) {
         drop_gate(t, m[4] ? (float)atof(m + 5) : 0, "cmd");
     } else if (!strncmp(m, "place ", 6)) {
-        place_track(t, m + 6);
+        if (place_track(t, m + 6)) g_start_course[0] = 0, g_start_difficulty = 0;
     } else if (!strncmp(m, "refresh", 7)) {
         core_refresh(t);
     } else if (!strncmp(m, "dial ", 5)) { /* from a recording: is the dial there (and an add-on's setting with it) */
@@ -2594,7 +3112,7 @@ void core_cmd(double t, const char *m) {
         else mode_set(t, k, o);
     } else if (!strncmp(m, "start", 5)) {
         run_abort(t, 1);
-        run_start(t);
+        if (place_start_course(t)) run_start(t);
     } else if (!strncmp(m, "abort", 5)) {
         run_abort(t, 0);
     } else if (!strncmp(m, "resetbest", 9)) {
@@ -2650,6 +3168,10 @@ static void frame_build(double t) {
         g_R[1][j] = s * Rg[0][j] + c * Rg[1][j];
         g_R[2][j] = Rg[2][j];
     }
+    if (g_dial_waiting && t - g_dial_release_t >= MENU_DBL) {
+        g_dial_waiting = 0;
+        if (can_start_from_controls()) start_from_controls(t);
+    }
     if (g_btn_drop) { /* free: a gate where the drone is now; other modes: start (or restart) the run */
         g_btn_drop = 0;
         if (g_mode == MODE_FREE) drop_gate(t, 0, "button");
@@ -2663,14 +3185,7 @@ static void frame_build(double t) {
         else if (t >= g_refresh_at) core_refresh(t);
     }
 
-    float pu = 0, pv = 0, u, v;
-    int cam = core_pip && core_pip(-1) == 2; /* the camera full screen: nothing that belongs in the drone's view */
-    for (int d = 0, pok = 0, ok; d <= 360 && !cam; d += 4) { /* horizon */
-        float a = d * (float)M_PI / 180, p[3] = {cosf(a), sinf(a), 0};
-        ok = projectf(p, &u, &v);
-        if (ok && pok) linef(pu, pv, u, v, 3, 0x90FFFFFFu);
-        pu = u, pv = v, pok = ok;
-    }
+    int cam = camera_full(); /* the camera full screen: nothing that belongs in the drone's view */
     int nd = -1;
     if (g_pos_ok && !cam) {
         if (g_mode == MODE_FREE || g_mode == MODE_TRAIN || g_mode == MODE_RACE) {
@@ -2684,8 +3199,8 @@ static void frame_build(double t) {
             if (g_addons[i]->draw && is_mode(g_addons[i])) g_addons[i]->draw(t);
         }
     }
-    draw_hud(t, nd);
-    draw_overlay(t);
+    draw_hud(t, nd, cam);
+    draw_overlay(t, cam);
     draw_menu(t);
 }
 void core_frame(double t, uint32_t *px) {
@@ -2739,6 +3254,8 @@ void core_status(double t) {
     float cam_hdg = atan2f(g_R[1][0], g_R[0][0]) * 180 / (float)M_PI;
     sb(f, "T %.1f\n", t - g_rec_t0);
     sb(f, "M %s %d %d\n", MODE_NAME(g_mode), g_run, mode_opt());
+    if (g_mode == MODE_RACE && g_difficulty) sb(f, "LEVEL %s\n", race_level_names[g_difficulty]);
+    if (g_course_pending && g_mode == MODE_FREE) sb(f, "I 1\n"); /* instruments only */
     if (ROUTE) sb(f, "%s", g_route->status);
     if (g_course_name[0] && g_ng) sb(f, "K %s\n", g_course_name); /* K: the course's title */
     if (g_pos_ok) sb(f, "D %.1f %.1f %.1f %.0f %.1f\n", g_pos[0], g_pos[1], -g_pos[2], cam_hdg, g_speed);
@@ -2757,7 +3274,7 @@ void core_status(double t) {
     if (g_mode == MODE_RINGS && (g_run == RUN_COUNT || g_run == RUN_GO))
         for (int k = 0; k < 2; k++)
             sb(f, "R %.1f %.1f %.1f %.0f %.1f %d\n", g_ring[k].c[0], g_ring[k].c[1], -g_ring[k].c[2],
-                    g_ring[k].hdg * 180 / M_PI, 2 * RING_R, k == 0);
+                    g_ring[k].hdg * 180 / M_PI, 2 * g_ring[k].radius, k == 0);
     if (g_nhist) {
         sb(f, "A");
         for (int i = 0; i < g_nhist; i++) sb(f, " %.2f", g_hist[i]);

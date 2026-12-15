@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <item android:state_enabled="false" android:color="@color/bg_surface" />
-    <item android:state_checked="true" android:color="#FF494842" />
-    <item android:state_selected="true" android:color="#FF494842" />
-    <item android:color="@color/btn_command" />
+    <item android:color="@color/gg_panel" android:state_enabled="false" />
+    <item android:color="@color/gg_accent_soft" android:state_checked="true" />
+    <item android:color="@color/gg_accent_soft" android:state_selected="true" />
+    <item android:color="@color/gg_raised" />
 </selector>

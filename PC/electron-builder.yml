@@ -1,4 +1,4 @@
-# GhostGates Core PC (no electron/addons or src/addons): electron-builder.core.yml, which names it apart
+# GhostGates Core PC (no src/addons) uses electron-builder.core.yml for its own name and app id.
 appId: com.xalies.ghostgates.pc
 productName: GhostGates PC
 directories:
@@ -7,26 +7,29 @@ npmRebuild: false
 files:
   - dist/**/*
   - electron/*.js
-  - electron/addons/**/*.js
   - electron/preload.cjs
   - '!electron/dev.js'
 extraResources:
-  - from: electron/vendor
-    to: sdl
-    filter:
-      - SDL3.dll
-      - LICENSE.txt
-  # goggles programs the app pushes over adb: streaming (g3display) and the capture for the PC (g3cap-pc),
-  # built by ../Goggles/build.ps1 -CaptureOnly (npm run setup:goggles)
+  # goggles programs the app pushes over adb: streaming (g3display), the capture for the PC (g3cap-pc, built by
+  # ../Goggles/build.ps1 -CaptureOnly) and GhostGates itself for Sync goggles and Start AR (../Goggles/build.ps1)
   - from: ../Goggles/out
     to: goggles
     filter:
       - g3display
       - g3cap-pc
+      - ghostgates
+      - ghostgates.sh
+      - ghostgateshook.so
+      - g3cap
+      - g3vidhook.so
+      - g3vid.sh
+      - ghostgates-avata-2.jpg
   - from: ../LICENSE
     to: LICENSE.txt
   - from: ../LICENSE-MIT-g3ar.txt
     to: LICENSE-MIT-g3ar.txt
+  - from: src/fonts/OFL-Orbitron.txt
+    to: OFL-Orbitron.txt
 win:
   executableName: GhostGates-PC
   icon: build/icon.ico

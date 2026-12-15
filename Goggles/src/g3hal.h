@@ -24,7 +24,8 @@ typedef struct {
 /* Opaque: duss_hal_display_open hands back a pointer to one of these. */
 typedef struct duss_disp_instance duss_disp_instance_handle_t;
 
-/* 20 bytes; offsets confirmed from test_disp's disp_config_plane_blending_by_cmd. */
+/* 24 bytes: libduml_hal.so's ioctl_disp_plane_blending_set reads up to +0x17 (firmware 01.00.1600). Taken for 20 until
+ * 0.3.18: voffset then came from the stack behind it, and once put the whole picture 1.5 billion rows down. */
 typedef struct __attribute__((packed)) {
     uint8_t is_enable;      /* +0x00 */
     uint8_t glb_alpha_en;   /* +0x01 */
@@ -33,9 +34,11 @@ typedef struct __attribute__((packed)) {
     uint8_t blending_alg;   /* +0x08 */
     int8_t  order;          /* +0x09 */
     uint8_t pada, padb;
-    int32_t hoffset;        /* +0x0c */
-    int32_t voffset;        /* +0x10 */
+    int32_t padc;           /* +0x0c: passed on, meaning not known; 0 */
+    int32_t hoffset;        /* +0x10 */
+    int32_t voffset;        /* +0x14 */
 } duss_disp_plane_blending_t;
+_Static_assert(sizeof(duss_disp_plane_blending_t) == 24, "DJI reads 24 bytes");
 
 /* test_disp's frame buffer: calloc(0x330); fb_mem_alloc_with_info fills it.
  * The duss_hal_mem_handle_t for the ION buffer lives at +0x20. */

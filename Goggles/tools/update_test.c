@@ -10,10 +10,14 @@ static int fails;
 static uint32_t *px;
 #define CHECK(c, what) do { int ok_ = (c); printf("  %s %s\n", ok_ ? "ok  " : "FAIL", what); fails += !ok_; } while (0)
 
+static int g_list = 2; /* the goggles' courses: 0 none, 1 only Park, 2 Other and Park, 3 a full list without it */
+static const char *g_park = "Park";
 static int lib(char nm[][CORE_COURSE_NAME], char pt[][CORE_COURSE_PATH], int max) {
-    (void)max;
+    if (g_list == 1) { strcpy(nm[0], "Park"), strcpy(pt[0], "./park.txt"); return 1; }
+    if (g_list == 3) { for (int i = 0; i < max; i++) sprintf(nm[i], "Other %d", i), strcpy(pt[i], "./other.txt"); return max; }
+    if (!g_list) return 0;
     strcpy(nm[0], "Other"), strcpy(pt[0], "./other.txt");
-    strcpy(nm[1], "Park"), strcpy(pt[1], "./park.txt");
+    strcpy(nm[1], g_park), strcpy(pt[1], "./park.txt");
     return 2;
 }
 static void write_file(const char *path, const char *s) { FILE *f = fopen(path, "w"); fputs(s, f); fclose(f); }
@@ -33,7 +37,12 @@ static void fly(double s, float n, float e, float yaw) {
         core_frame(T, px);
     }
 }
-static void restart(void) { g_mode = MODE_FREE, g_run = RUN_IDLE; core_init("./course.txt", 0, 1, 814, 0.08); core_cmd(T, "refresh"); }
+static void restart(void) {
+    core_init("./course.txt", 0, 1, 814, 0.08);
+    core_cmd(T, "refresh");
+    CHECK(!g_ng && !g_from.hash && !g_course_name[0] && !g_p2p, "restart and sync leave the course unloaded");
+    core_cmd(T, "mode free");
+}
 static void lap(void) { write_file("./course.txt.best", "x\n"); }        /* stands for a best lap: there or removed */
 static float north(int i) { return (float)((g_gates[i].lat - LA) * EARTH_R); }
 static float east(int i) { return (float)((g_gates[i].lon - LO) * EARTH_R * cos(LA)); }
@@ -63,10 +72,14 @@ int main(void) {
     CHECK(g_gates[1].rgb == 0xFF4040 && g_gates[2].rgb == 0x20D0FF && g_gates[0].rgb == GATE_RGB, "the new colours are on");
     CHECK(exists("./course.txt.best"), "the best lap is kept");
     restart();
-    CHECK(g_gates[1].rgb == 0xFF4040 && g_from.hash, "they are still there after AR starts again");
+    CHECK(g_gates[1].rgb == 0xFF4040 && g_from.hash, "the colours return when Free Fly is selected");
 
     puts("a gate moved, sent before AR starts");
-    write_file("./park.txt", MOVED), restart();
+    write_file("./park.txt", MOVED);
+    core_init("./course.txt", 0, 1, 814, 0.08);
+    core_cmd(T, "refresh");
+    CHECK(!g_ng && exists("./course.txt.best"), "the edit waits for selection before it can clear the best lap");
+    core_cmd(T, "mode free");
     CHECK(fabsf(east(1) - 45.18f) < 0.05f && fabsf(north(1) + 8.63f) < 0.05f, "the gate is at its new place");
     CHECK(!exists("./course.txt.best"), "the best lap is cleared");
 
@@ -75,7 +88,7 @@ int main(void) {
     write_file("./park.txt", COLOURED), core_cmd(T, "refresh");
     CHECK(g_ng == 4 && fabsf(east(1) - 45.18f) < 0.05f && exists("./course.txt.best"), "the pilot's own course is left alone");
     restart();
-    CHECK(g_ng == 4 && exists("./course.txt.best"), "also when AR starts again");
+    CHECK(g_ng == 4 && exists("./course.txt.best"), "also when Free Fly is selected again");
 
     puts("laid out by an older ghostgates (no \"# from:\" line), colours sent since");
     write_file("./park.txt", PLAIN), core_cmd(T, "place ./park.txt");
@@ -120,13 +133,32 @@ int main(void) {
     write_file("./park.txt", "# name: Park\n# route: point\nN 15 0 10 0 4\nN 40 25 10 90 4\n"), core_cmd(T, "refresh");
     CHECK(g_p2p && g_ng == 2 && fabsf(east(0) - e0) < 0.2f, "flown from A to B now, its gates where they were");
     restart();
-    CHECK(g_p2p, "also when AR starts again");
+    CHECK(g_p2p, "also when Free Fly is selected again");
     write_file("./park.txt", "# name: Park\nN 15 0 10 0 4\nN 40 25 10 90 4\n"), core_cmd(T, "refresh");
     CHECK(!g_p2p, "and a loop again");
 
-    puts("gone from the library, or cleared");
-    g_course_name[0] = 'X', core_cmd(T, "refresh");
-    CHECK(g_ng == 2, "a course that was deleted or renamed stays laid out");
+    puts("taken off the goggles by a sync");
+    write_file("./other.txt", "# name: Other\nN 99 0 10 0 4\n");
+    lap(), g_park = "Garden", core_cmd(T, "refresh");
+    CHECK(g_ng == 2 && !strcmp(g_course_name, "Garden") && exists("./course.txt.best"), "another title only: it stays, with its best lap");
+    restart();
+    CHECK(g_ng == 2 && !strcmp(g_course_name, "Garden"), "also when Free Fly is selected again");
+    g_list = 3, core_cmd(T, "refresh");
+    CHECK(g_ng == 2, "a full list may not show it: it stays");
+    core_cmd(T, "mode race 3"), core_cmd(T, "start"), fly(6, 0, 0, 0);
+    g_list = 0, core_cmd(T, "refresh"), fly(10, 0, 0, 0);
+    CHECK(run_on() && g_ng == 2, "nothing goes during a race");
+    core_cmd(T, "abort"), fly(10, 0, 0, 0);
+    CHECK(g_ng == 0 && !g_course_name[0] && !exists("./course.txt.best"), "its gates go after it");
+    core_cmd(T, "mode free"), restart();
+    CHECK(g_ng == 0, "and stay gone when Free Fly is selected again");
+    g_list = 1, write_file("./park.txt", PLAIN), core_cmd(T, "refresh");
+    CHECK(g_ng == 3 && !strcmp(g_course_name, "Park"), "sent again as the only one, with GPS: laid out by itself");
+    g_list = 0, restart();
+    CHECK(g_ng == 0, "taken off before AR starts: no gates");
+    g_list = 1, restart(), core_cmd(T, "drop 15"), g_list = 0, core_cmd(T, "refresh"), restart();
+    CHECK(g_ng == 4, "with a gate dropped on the goggles it is the pilot's own: it stays");
+    g_list = 2, g_park = "Park";
     core_cmd(T, "clear"), restart();
     CHECK(g_ng == 0, "a cleared course stays cleared");
 

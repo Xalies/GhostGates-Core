@@ -7,7 +7,6 @@
     <string name="live_view">Live view</string>
     <string name="map_view">Map</string>
     <string name="log">Logs</string>
-    <string name="setup_panel_title">Flight mode</string>
     <string name="close">Close</string>
     <string name="not_connected">Disconnected</string>
     <string name="connect_instruction">Plug in and switch on your goggles.</string>
@@ -17,26 +16,11 @@
     <string name="best_empty">Best —</string>
     <string name="no_log_entries">No log entries yet</string>
 
-    <string name="section_laps">Laps</string>
     <string name="section_course">Gates</string>
     <string name="section_records">Records</string>
+    <string name="software_updates">Software Updates</string>
 
-    <string name="mode_free">Free fly</string>
-    <string name="mode_train">Training</string>
-    <string name="mode_race">Race</string>
-    <string name="mode_rings">Rings</string>
-
-    <string name="desc_free">Fly the course freely. Drop gates with Drop here in the app, or Drop gate here in the goggles menu.</string>
-    <string name="desc_train">Your best lap\'s racing line, split times at every gate against it, and how far off centre you flew. Unlimited laps.</string>
-    <string name="desc_race">3-2-1-GO, then race the course for the laps you pick. The clock runs from GO; results show in the goggles.</string>
-    <string name="desc_rings">Rings appear one after another. Each one you fly through adds time to the clock. How many before it runs out?</string>
-
-    <string name="start_run">Start run</string>
-    <string name="reset_lap">Reset lap</string>
-    <string name="abort_run">Abort</string>
-    <string name="run_hint">In the goggles: double-press back for the GhostGates menu.</string>
     <string name="usb_access">Allow USB</string>
-    <string name="restart_run">Restart</string>
     <string name="reset_records">Reset</string>
     <string name="reset_records_title">Reset all records?</string>
     <string name="reset_records_msg">This forgets the best lap, race records and challenge bests on the goggles.</string>
@@ -51,17 +35,17 @@
     <string name="track_fetch">Sync with PC</string>
     <string name="track_open">Open file</string>
     <string name="track_place">Place here</string>
-    <string name="track_hint">Every course goes to the goggles when AR starts. Pick one there under COURSE in the menu (double-press back). The PC answers while its Sync with phone screen is open.</string>
+    <string name="track_hint">Every course goes to the goggles when AR starts. Pick one there under COURSE in the menu (double-press back). The PC answers while its Sync screen is open.</string>
     <string name="track_place_title">Place this track?</string>
     <string name="track_place_msg">“%1$s” (%2$d gates) replaces the course on the goggles, laid out from where the drone is now with its north straight ahead of the camera.</string>
     <string name="track_place_gps_msg">“%1$s” (%2$d gates) replaces the course on the goggles. It is a GPS course: each gate goes to its place on the map. Heights count from where you take off.</string>
     <string name="track_pc_title">Enter the PC address</string>
-    <string name="track_pc_msg">The PC did not answer on this Wi-Fi. Open Sync with phone in GhostGates PC, and enter the address it shows.</string>
+    <string name="track_pc_msg">The PC did not answer on this Wi-Fi. Open Sync in GhostGates PC, and enter the address it shows.</string>
     <string name="track_pc_fetch">Sync</string>
     <string name="track_searching">Looking for GhostGates PC on this Wi-Fi…</string>
     <string name="track_error">Course not loaded: %1$s</string>
 
-    <string name="pc_not_found">No PC answered. Open Sync with phone in GhostGates PC, on the same Wi-Fi.</string>
+    <string name="pc_not_found">No PC answered. Open Sync in GhostGates PC, on the same Wi-Fi.</string>
     <string name="courses_sent">Courses are on the goggles</string>
     <string name="courses_not_sent">Courses not sent: %1$s</string>
     <string name="menu">Menu</string>

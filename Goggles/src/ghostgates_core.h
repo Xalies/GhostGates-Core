@@ -14,6 +14,7 @@
 /* setup */
 void core_init(const char *course_path, int bench, int posfilter, float f_px_per_rad, double delay_s);
 void core_set_origin(double lat0, double lon0); /* replay: fix the origin before the first sample */
+void core_replay_legacy_arena(int legacy_radius); /* replay: recorded arena choices were radii before the diameter change */
 void core_add_gate_ned(float n, float e, float h, float hdg_deg, float size_m); /* replay: recorded gates */
 
 /* inputs */
@@ -23,8 +24,8 @@ void core_gimbal(double t, long long ms, const float q[4]);
 void core_fc(double t, int tick, double lat, double lon, const int16_t v[7]); /* 03/43: h vn ve vd pitch roll yaw */
 void core_pose_reset(void); /* tests: forget all telemetry */
 void core_button(double t, int down); /* old RC shutter double tap: only the replay of older flights uses it */
-/* goggles buttons (ghostgates.c reads them from /dev/input): a double press of back opens the GhostGates menu */
-enum { K_BACK = 1, K_ENTER, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_DIAL }; /* K_DIAL: the RC's dial pressed, never a menu key (add-ons may use it) */
+/* Keep the IDs for flight replay. Older recordings used 8 for a single shot. */
+enum { K_BACK = 1, K_ENTER, K_UP, K_DOWN, K_LEFT, K_RIGHT, K_DIAL, K_DIAL_LEFT = 9, K_DIAL_RIGHT };
 void core_key(double t, int key, int down);
 void core_dial(double t, int there);         /* 1: the goggles have the RC's dial (only while an RC that has one is on) */
 int core_dial_wanted(void);        /* 1 while a mode uses the dial: ghostgates.c then keeps it from DJI's UI */

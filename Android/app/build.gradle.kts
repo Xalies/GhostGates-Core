@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
@@ -25,6 +27,7 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         viewBinding = true
         resValues = true
     }
@@ -34,15 +37,22 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Release signing from the environment (CI decodes the keystore from repository secrets). Without
-    // GHOSTGATES_KEYSTORE the release APK is left unsigned.
-    val keystore = System.getenv("GHOSTGATES_KEYSTORE")?.takeIf { it.isNotBlank() }
+    // Release signing: from the environment (CI decodes the keystore from repository secrets), else from
+    // Android/keystore.properties on this computer (git-ignored: storeFile, storePassword, keyAlias, keyPassword).
+    // With neither, the release APK is left unsigned.
+    val local = Properties().apply {
+        val f = rootProject.file("keystore.properties")
+        if (f.isFile) f.inputStream().use { load(it) }
+    }
+    fun signing(env: String, key: String) =
+        System.getenv(env)?.takeIf { it.isNotBlank() } ?: local.getProperty(key)?.trim()?.takeIf { it.isNotEmpty() }
+    val keystore = signing("GHOSTGATES_KEYSTORE", "storeFile")
     signingConfigs {
         if (keystore != null) create("release") {
             storeFile = file(keystore)
-            storePassword = System.getenv("GHOSTGATES_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("GHOSTGATES_KEY_ALIAS")
-            keyPassword = System.getenv("GHOSTGATES_KEY_PASSWORD")
+            storePassword = signing("GHOSTGATES_KEYSTORE_PASSWORD", "storePassword")
+            keyAlias = signing("GHOSTGATES_KEY_ALIAS", "keyAlias")
+            keyPassword = signing("GHOSTGATES_KEY_PASSWORD", "keyPassword")
         }
     }
 
@@ -71,12 +81,30 @@ android {
     }
 }
 
+// A local debug build or the full app must never pick up a previous Core release's tools.
+if (!addons && android.buildTypes.getByName("release").signingConfig != null &&
+    rootProject.file("../Goggles/out/core-updates/core.version").isFile) {
+    val updates = layout.buildDirectory.dir("generated/coreUpdatesAssets")
+    val copyCoreUpdates = tasks.register<Sync>("copyCoreUpdates") {
+        from(rootProject.layout.projectDirectory.dir("../Goggles/out/core-updates")) {
+            include("core.version", "wifi-panel", "wifi-row.so", "session.sh", "core-updater", "companion.sh")
+            into("core-updates")
+        }
+        into(updates)
+    }
+    android.sourceSets.getByName("release").assets.directories.add(updates.get().asFile.absolutePath)
+    tasks.matching { it.name == "mergeReleaseAssets" || it.name.contains("lint", ignoreCase = true) }.configureEach {
+        dependsOn(copyCoreUpdates)
+    }
+}
+
 val copyGogglesAssets = tasks.register<Sync>("copyGogglesAssets") {
     // the goggles binaries live in the Goggles folder's out
     // (GhostGates/Android -> ../Goggles/out)
     from(rootProject.layout.projectDirectory.dir("../Goggles/out")) {
-        include("ghostgates", "ghostgates.sh", "ghostgateshook.so", "g3cap", "g3vidhook.so", "g3vid.sh")
+        include("ghostgates", "ghostgates.sh", "ghostgateshook.so", "g3cap", "g3vidhook.so", "g3vid.sh", "ghostgates-avata-2.jpg")
     }
+    from(rootProject.layout.projectDirectory.dir("../Goggles/fonts")) { include("OFL-Orbitron.txt") } // the licence of res/font/orbitron.ttf
     into(layout.buildDirectory.dir("generated/gogglesAssets"))
 }
 

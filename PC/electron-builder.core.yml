@@ -1,10 +1,21 @@
 # GhostGates Core PC: the same build as electron-builder.yml under its own name and app id, so it installs next to the
-# full app. build.ps1 and the release workflow use it when the add-ons (src/addons, electron/addons) are not there.
+# full app. build.ps1 and the release workflow use it when src/addons is absent.
 extends: electron-builder.yml
 appId: com.xalies.ghostgates.core.pc
 productName: GhostGates Core PC
 win:
   executableName: GhostGates-Core-PC
+  # Windows resources are additive, keeping all the base app's extraResources.
+  extraResources:
+    - from: ../Goggles/out/core-updates
+      to: goggles/core-updates
+      filter:
+        - core.version
+        - wifi-panel
+        - wifi-row.so
+        - session.sh
+        - core-updater
+        - companion.sh
 nsis:
   artifactName: GhostGates-Core-PC-Setup-${version}-${arch}.${ext}
 portable:

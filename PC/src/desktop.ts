@@ -1,4 +1,4 @@
-import type { SharedCourses } from './phone-share';
+import type { SharedCourse, SharedCourses } from './phone-share';
 type Device = { serial: string; label: string; state: string; isGoggles3?: boolean };
 type GogglesUsbStatus = { present: boolean; adbInterface: boolean | null };
 type DeviceStatus = { controls: boolean; live: boolean; needsSetup: boolean; running: boolean };
@@ -9,15 +9,18 @@ type LiveState = {
   message: string;
 };
 export type TrackShareInfo = { port: number; addresses: string[]; listening: boolean; error: string | null };
-export type ControllerSample = { id: string; axes: number[]; buttons: boolean[]; rightPad: [number, number] | null };
 
 interface DesktopBridge {
-  controllerStatus(): Promise<string | null>;
-  onControllerSample(callback: (sample: ControllerSample | null) => void): void;
-  onControllerStatus(callback: (error: string | null) => void): void;
   listDevices(): Promise<Device[]>;
   gogglesUsbStatus?(): Promise<GogglesUsbStatus | null>;
   enableGogglesAdb?(): Promise<string>;
+  /** AR on the goggles; failed: a start made here came to nothing, and why */
+  gogglesArState?(): Promise<{ state: 'idle' | 'starting' | 'running' | 'stopping' | 'failed'; why: string }>;
+  /** GhostGates and these courses to the goggles. tooMany: what their menu can list, when there are more */
+  syncGoggles?(courses: SharedCourse[]): Promise<{ sent: number; removed: number; total: number; tooMany: number }>;
+  startGogglesAr?(): Promise<void>;
+  hasCoreUpdates?(): Promise<boolean>;
+  openCoreUpdates?(): Promise<void>;
   checkDevice(serial: string): Promise<DeviceStatus>;
   sendCommand(serial: string, action: string, mode: string): Promise<string>;
   startLive(serial: string): Promise<void>;
@@ -42,9 +45,6 @@ interface DesktopBridge {
   /** what is newer on the phone: the text for readPhoneChanges */
   onPhoneChanges?(callback: (text: string) => void): void;
   onTrackServed?(callback: (served: { address: string; name: string; at: number }) => void): void;
-  /** an add-on's own channels (electron/addons/, the full version), "addon:" before the name */
-  addonInvoke?(channel: string, ...args: unknown[]): Promise<unknown>;
-  onAddon?(channel: string, callback: (data: unknown) => void): void;
   /** null where the source has no imagery at that zoom */
   mapTile?(source: string, z: number, x: number, y: number): Promise<Uint8Array | null>;
   mapSearch?(query: string): Promise<{ name: string; lat: number; lon: number }[]>;
@@ -251,7 +251,7 @@ export function setupDesktopTools(useFpvCamera: () => void, onViewChange: () => 
         displayStatus.textContent = errorMessage(error);
         streamLog(`connect failed: ${errorMessage(error)}`);
         // put the goggles back the way they were (restarts the DJI UI if it was stopped)
-        void native!.streamDisconnect().catch(() => {});
+        await native!.streamDisconnect().catch(() => {});
       }
     }
 

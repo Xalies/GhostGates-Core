@@ -76,6 +76,8 @@ ends with two beeps when DJI's normal screen is back. Log: `/data/local/tmp/ghos
 
 GhostGates stops `dji_arhome` and takes plane 6, so the AR sits between the video and DJI's HUD at about
 100 fps. The goggles' DVR records the composed screen, so recordings include the AR.
+Nothing to see while the log says 99 fps? `cat /proc/display/plane`: plane 6's `blending : pos:` must be `0-0` (until 0.3.18
+its height could be anything, see `duss_disp_plane_blending_t` in `src/g3hal.h`).
 
 Drawing is smooth-edged (anti-aliased) and the text is Orbitron, so every frame has to stay well
 under 10 ms on the goggles' Cortex-A55, which DJI's own services keep busy. What keeps it there:
@@ -151,7 +153,7 @@ a 24-byte little-endian header:
 | 03/43 | FC (`000e0000`) | 10 Hz | OSD general: lon, lat (double, rad), height (int16, 0.1 m above take-off), vgx/vgy/vgz (int16, 0.1 m/s), pitch/roll/yaw (int16, 0.1 deg) |
 | 04/05 | gimbal (`00040000`) | 10 Hz | unit quaternion w,x,y,z (4 floats at payload offset 24) |
 | 06/05 | RC (`030e0000`) | on change | 25 bytes; byte 12 = `0x80` while start/stop (or record) is held (FPV Remote 3; the RC Motion 3 sends it for 10 ms with each shutter press). Logged only, never a trigger |
-| 01/02 | RC (`030e0000`) | 100 Hz | 13 bytes; RC Motion 3: byte 12 bit 0 while shutter/record is held, bits 2-3 flip with the mode button, bytes 0 to 10 are tilt, stick, trigger and a counter, byte 11 = `0x80`. The shutter only counts with the dial held (passthrough), and is then held back from the drone's camera |
+| 01/02 | RC (`030e0000`) | 100 Hz | 13 bytes; RC Motion 3: byte 12 bit 0 while shutter/record is held, bits 2-3 flip with the mode button, controls from 2026-12-14, lowest bit first: tilt at bits 8, 19 and 41 and the trigger at bit 30, 11 bits each; the trigger is 1024 at rest, 1684 pulled, 364 pushed. The thumb stick is 0 to 255 with `0x80` in the middle: left/right at bit 63, up/down in byte 11 (so that is `0x80` unless it is pushed up or down). Byte 7 bits 3-6 count. The shutter only counts with the dial held (passthrough), and is then held back from the drone's camera |
 | 03/44 | FC | 2 Hz | home point and more position (not decoded) |
 | 0a/03 | `000e0000` | 20 Hz | unknown, 4 bytes |
 
@@ -216,12 +218,15 @@ cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane
 - **HUD and menu colour:** orange (`UI_RGB` in `ghostgates_core.c`; `-DUI_RGB=0xRRGGBBu` tries another), instead of the
   old green, which grass hides. Magenta (`FF4FD8`) scored the most contrast with the worst of grass, dry grass,
   trees, blue sky, haze and cloud; amber, cyan and white the least.
-- **Edited courses:** when a course is edited on the PC and sent again, the one laid out updates itself, at AR
-  start and after the app's **Send to goggles** (`ghostgates.sh refresh`). New colours go straight on and keep the best
+- **Edited courses** update when you resume the saved course or send changes to an active course with
+  **Send to goggles** (`ghostgates.sh refresh`). Sync alone leaves an inactive course on disk. New colours keep the best
   lap. Moved, added or removed gates are laid out again in the same place, which clears the best lap, and wait
   until 8 s after a run is over. `course.txt` notes where it came from (`# from: hash lat lon yaw`). A course with
   a gate dropped on the goggles since is left alone; pick it under COURSE to lay out the edited one. The log says
   what was done (`course update: ...`). `tools/update_test.c` tests all of this on an Android phone.
+- **Courses taken off:** when a sync takes away the course that is laid out, its gates and best lap go too (0.3.20), after the
+  run if one is on. A new title only is followed. A course with a gate dropped on the goggles stays, and so does any when the
+  list is full (32), as it may not show all. If one GPS course is left, it is laid out by itself.
 - **Course:** `course.txt` holds up to 32 gates, one per line: `lat lon height heading [size] [ring] [#RRGGBB]` (radians,
   metres above take-off). Size defaults to 4 m; for a ring it is the diameter. The file survives restarts.
 - **Point to point:** a course with a `# route: point` line (made for the full version) is flown as a loop here; the line
@@ -230,9 +235,9 @@ cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane
   start/finish and has a chequered banner across its top.
 - **Drop:** a gate goes at the given distance ahead of the camera, level, at the drone's height (at least
   2 m). It is refused with no GPS, with the camera straight up or down, or with the gate top above 61 m.
-- **No RC trigger** (pilot's choice, 2026-12-11): the goggles menu drops gates and starts runs. The only RC
-  button used is the dial: pressed twice it opens passthrough (see Passthrough), and in the full version it also shoots in a dogfight. Start/stop also works the motors and the shutter works the camera, so both are only
-  logged. The RC Motion 3's mode button flips bits 2-3 of byte 12 in 01/02 (`08` and `04`) with each press, so a
+- **Stock controls** — Choose a mode with the goggles menu. Press 5D or tap the RC Motion 3 dial with the menu closed
+  to start a run. The FPV Remote Controller 3 keeps its DJI bindings. See Passthrough for the camera shortcut.
+  The RC Motion 3's mode button flips bits 2-3 of byte 12 in 01/02 (`08` and `04`) with each press, so a
   single and a double press can be told apart but not a hold (recorded 2026-12-13; not used for anything).
   Its power button is in no message, single or double; holding it starts pairing, so never use it. Flights recorded before then
   may hold `B` lines (the old shutter double tap); the replay still plays them.
@@ -247,29 +252,56 @@ cleared DJI's HUD about 10 s in. `tools/hud_check.sh` counts HUD pixels on plane
   points to the next gate when it is off screen, in a dark shade of that gate's colour so it is not taken for a gate.
 - **Ghost:** a purple dot flies your best lap alongside you.
 - **Status:** `status.txt` is written twice a second for the app's spotter map: `M mode run laps`,
+  `I 1` alongside `M free` only in the initial instruments view,
   `D n e up hdg speed`, `G` gates, `R` rings, `C` the run's numbers, `A` recent laps (the full version's modes add their
   own lines), `B` the mode's record, `X score best top_kmh` once a run has finished.
 
+### Disconnected screen
+
+The Windows and Android apps carry `ghostgates-avata-2.jpg` and send it with the AR software.
+The UI instance used during AR reads this image for its disconnected background. DJI still handles
+status icons, the live feed and the screensaver. The stock background remains in place for Quit AR
+and for fallback if the app's JPEG is missing or truncated. See `src/idle_wallpaper.h` and
+`tools/wallpaper_test.c`.
+
 ### Goggles menu
 
-A double press of the goggles' back button (two releases within 0.6 s) opens the GhostGates menu: `MODE`, then
-`LAPS` for a race (the full version's modes add their own rows), `COURSE` (see Course library), `DROP GATE AHEAD` (10 m in front) in free mode or
-`START RUN` / `STOP RUN` in the others, `VIDEO SYNC`, `CAMERA PIP` (see Camera PiP), `QUIT AR`, and `CLOSE`. 5D up/down
-moves, left/right changes a row, 5D press chooses and closes, back closes, and it closes by itself after 15 s untouched. `QUIT AR` needs 5D press twice in a row (the line turns red), then
-GhostGates exits and `ghostgates.sh` puts DJI's services back.
+A double press of the goggles' back button (two releases within 0.6 s) opens the GhostGates menu. It has `MODE`, `LAPS` for
+Race, settings for the selected mode, `COURSE`, `VIDEO SYNC`, `CAMERA PIP`, `QUIT AR`, and `CLOSE`. Free Fly has
+`DROP GATE AHEAD` (10 m in front). An active run has `STOP RUN`. 5D up/down moves, left/right changes a row, and
+5D press chooses and closes. Back closes the menu, and it also closes after 15 s untouched. Press 5D twice on `QUIT AR`
+to exit and let `ghostgates.sh` restore DJI's services.
+
+Choosing `MODE` closes the menu and shows how to fly the mode. With the menu closed, a short press of the RC Motion 3
+dial or a separate press of goggles 5D starts the run. Free Fly is available as soon as you choose it.
+
+In Race the first controls are **Mode**, **Course**, **Laps** and **Difficulty**. The lap count
+is omitted on a start-to-finish route. Pressing 5D on any of these rows accepts all four choices.
+Back cancels the edits. **Original** keeps the authored layout. **Easy**, **Normal** and **Ace**
+use the latest synced editor set, including any edits, or generate a layout from two or more
+gates when that level is absent. The generator uses the same approach, turn and height rules
+as the Windows editor. A course dropped in Free Fly can be used directly.
+
+Sync adds a `# race: <level> <set-id>` header to each member (0 to 3 in the order above).
+Older complete sets with matching titles are recognised. Earlier sets and independent courses
+remain selectable. The 32-file limit still counts all the files. The Race layout is temporary.
+The original placement stays in `course.txt`. The original best lap stays in `course.txt.best`
+and the other levels use `.best.1` through `.best.3`. Race records in `.chal` are separated by
+level and lap count for the placed course. Replacing the base layout resets those records.
 
 - **Video sync:** 5D press on it leaves one line on screen; left/right moves the gates 5 ms earlier or later against
   the video (0 to 250 ms) while you look at one and turn. It is kept for the next start.
 - **Buttons:** `gpio_keys` has `KEY_BACK` and `KEY_ENTER` (5D press); `omc_keys` has the 5D directions.
   `omc_keys` (and `ext_key`, `wheel_keys`, `ext_touch`) are virtual devices `dji_glasses` creates, so they
   appear only after `ghostgates.sh` restarts it: GhostGates looks again every 2 s until it has them.
-- **The dial:** `wheel_keys` is the RC Motion 3's dial, there only while the RC is on. GhostGates doesn't grab it: a
-  double press reaches DJI, whose passthrough request opens GhostGates' own (see Passthrough).
+- **The dial:** `wheel_keys` is the RC Motion 3's dial, there only while the RC is on. A single press starts the selected
+  mode after the double-press window. A double press reaches DJI, whose passthrough request opens GhostGates' own (see Passthrough).
 - **DJI's UI:** GhostGates acts on releases, so DJI sees the two opening back presses as ordinary presses (in
   live view they did nothing visible). While the menu is open the first two devices are grabbed (`EVIOCGRAB`), so
   DJI's menu stays shut; the grab ends when the menu closes, and the kernel ends it if GhostGates exits or dies.
 - **Logged:** `menu: ...` and `buttons: ...` lines in `ghostgates.log`; `U t key down` (1 back, 2 press, 3 up,
-  4 down, 5 left, 6 right, 7 the dial) and `N t open|close why` in the flight recording. The replay feeds `U` lines back
+  4 down, 5 left, 6 right, 7 the RC dial, 9 and 10 the RC dial turns) and `N t open|close why` in the flight recording.
+  Key 8 is reserved for older recordings. The replay feeds `U` lines back
   through the menu.
 - The menu above is new in 0.2.19 and tried in the simulator only (`-Run menu`).
 - **Checked 2026-12-11** (the menu before it; bench, props off): opening, moving, laps and choosing Race 4 laps on the goggles,
@@ -277,45 +309,61 @@ GhostGates exits and `ghostgates.sh` puts DJI's services back.
 
 ### Course library
 
-The app copies its courses to `courses/` on the goggles (at Start AR, or with Send to goggles; removing one in
+AR opens with the flight instruments. The last course, barriers, best lap and ghost stay on disk.
+Opening the menu lists courses without activating them. Choosing Free Fly, Training or Race restores
+the last placement. Choosing Rings leaves the course unloaded. Dropping a gate directly appends to
+the saved placement. The host test in `tools/startup_hud_test.c` checks the rendered HUD and scoring.
+
+The phone app and the PC app copy their courses to `courses/` on the goggles (at Start AR, or with Send to goggles / Sync goggles; removing one in
 the app deletes its file there too), one GhostGates PC
 track file each (`# name:` title, optional `# gps:` line, `N north east up heading size [ring] [#RRGGBB]` gates). The
 menu's COURSE row lists them by title, read again each time the menu opens: 5D left/right picks one, 5D
 press lays it out exactly as `ghostgates cmd place` does (a map-only course from where the drone is, its north
 ahead of the camera; a GPS course at its places on the map). If it can't (no GPS fix yet, no usable gates),
-the goggles say why and the menu stays open. Since 0.3.2 the course in that row also goes out by itself when
-`TRAINING` or `RACE` is chosen with no gates out, or with another course picked there (one without GPS only at
-`START RUN`), and the only course on goggles that never had one is laid out at the start if it has GPS. With no
-gates out the HUD says so, and training does not start. `tools/course_test.c` tests this on an Android phone. The title goes with the course into `course.txt` (`# name:`)
+the goggles say why and the menu stays open. When you choose Training or Race with no gates out, or after browsing
+to another course, a GPS course goes out immediately. A course without GPS goes out when you press the dial or 5D to
+start. A new installation with a single GPS course lays it out once a gate mode is chosen. Training and Race both need gates to
+start. `tools/course_test.c` tests this flow. The title goes with the course into `course.txt` (`# name:`)
 and the status file (`K title`), so it is still known after a restart.
 
-- **Logged:** `ghostgates: N courses in ...` and one line per course at start; `menu: opened ..., N courses`,
+- **Logged:** `menu: opened ..., N courses`,
   `menu: course "title" (file)` and `cmd place: "title": ...` in `ghostgates.log`; `N t course title` in the
   flight recording.
 - **Checked 2026-12-12** (bench, props off, buttons sent with `sendevent`): three courses listed in title
   order, a long title cut to fit, 5D right picks the next, choosing a GPS course lays it out (GATE 1/3,
   title in `course.txt` and the status file); QUIT AR from the menu.
-- Laying a course out replaces the gates in use, and drops that course's best lap and race records, as
-  Place here always did.
+- Replacing the layout clears the best lap and race records. Reopening the same saved GPS course
+  as the first selection keeps its records.
 
 ### Modes
 
-The mode is picked in the goggles menu or the app (`mode ...`), and a run starts from either (`start`).
-Before a run the HUD says `MENU: DOUBLE PRESS BACK`.
+The goggles HUD explains the selected mode before the run. Start with a short RC Motion 3 dial press or a separate 5D
+press. The phone can start and stop AR. Choose modes and control runs on the goggles.
+
+The heading strip and bracketed speed and altitude stay in the same positions across modes. The course footer shows
+lap or run progress, time and the next gate, with the latest split briefly taking the gate slot. Rings uses the same
+footer for its clock, count and next-ring distance. The hint for an empty Free Fly course appears
+only after selecting Free Fly.
 
 Bench check, 2026-12-11 (`GHOSTGATES_BENCH=1`, Avata 2 linked, props off): every mode switched, counted down,
 went and stopped, and drew in the goggles (gates and ring, training label, race clock and laps, rings
-timer and arrow, and the full version's centipede and hold sphere) with DJI's HUD intact. Not yet flown: passes, laps, splits and
-the results panel.
+timer and arrow, and the full version's centipede and hold sphere) with DJI's HUD intact. Passes, timed laps, splits
+and the results panel required a later flight check.
+Draw, Chase and Orbit (0.2.19) started, drew and stopped on the bench on 2026-12-13. The owner reported flight
+observations on 2026-12-14. The revised mode behaviour has been checked in the simulator.
 
 | Mode | What |
 |---|---|
 | free | The course as above |
 | train | The course with a racing line (your best lap's path as dots), the split against the best lap at every gate (green ahead, red behind), how far off centre you went through, and a lap list. The best lap now also stores its splits. |
 | race | 3-2-1-GO, then N laps (1 to 20). The clock runs from GO; laps are gate 1 to gate 1. Skipping a gate shows MISSED GATE n. A results panel shows the total, laps, top speed and whether it's a record. |
-| rings | Challenge: rings appear one after another, 18 to 30 m apart and up to 52° off your line. The clock starts at 20 s and each ring adds 5 s less 0.2 s per ring so far (at least 1.5 s). Within 1 m of the middle is a bullseye: 1 s more, 2 s from the third in a row. Score: rings. |
+| rings | Rings start 5 m across and gradually narrow to 3 m after the first three. They appear 18 to 30 m apart and up to 52° off your line. The clock starts at 20 s and each ring adds 5 s less 0.2 s per ring so far (at least 1.5 s). A bullseye adds 1 s, or 2 s from the third in a row. Score is the number of rings. |
 
-Challenge targets stay within 80 m of where the run started and 4 to 40 m above take-off.
+
+`ARENA DIAMETER` sets the full width of the challenge arena to 40, 60 or 80 m. The drone's position at Start is the
+centre, with the edge 20, 30 or 40 m away. The menu choice lasts for the AR session and is applied at the start of each run.
+
+
 Records go to `course.txt.chal` (race records per lap count; they're dropped when the course changes),
 and every finished run is appended to `results.txt`: `session mode score best top_kmh n lap1..lapn` (n is the lap count, or a mode's own setting).
 HUD in every mode: speed on the left, height on the right.
@@ -324,8 +372,21 @@ HUD in every mode: speed on the left, height on the right.
 
 ### Flight recorder and replay
 
-Every run writes `flights/<date>-<time>.g3r`. It holds the gimbal quaternion, FC fixes in metres,
-RC and goggles button presses, menu use, commands, passes, laps and kills. On the PC:
+Each AR session records `flights/<date>-<time>.g3r`. It holds the gimbal quaternion, FC fixes in metres,
+RC and goggles button presses, menu use, commands, passes, laps and kills.
+
+**Recording storage** is limited to 24 MiB total, including bench sessions. Before a write would cross
+that limit, the file writer removes the oldest complete recordings by modification time. It only manages
+its own timestamped recordings. The active file is protected. If one session alone reaches the limit,
+recording stops for that session and the overlay keeps running. Copy flights you want to keep to the PC.
+Courses, best laps, scores and DJI videos are separate.
+
+**Log storage** is checked during AR and PC streaming, about every 15 seconds and at normal shutdown.
+Above 2 MiB, `ghostgates.log` is reduced to its most recent 1 MiB. Above 512 KiB each,
+`hook.log`, `g3vid.log` and `g3display.log` retain about 256 KiB each. The logs can grow briefly
+between checks. Only these four files in the GhostGates directory are managed.
+
+To replay a saved recording on the PC, run the following from `Goggles/`.
 
 ```
 pwsh -File tools\build_replay.ps1

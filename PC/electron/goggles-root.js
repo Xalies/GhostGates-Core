@@ -132,7 +132,12 @@ export async function selinuxPermissive(shell, log) {
   if (avc !== known[1] || ss !== known[2]) { log('selinux_state pointers mismatch: SELinux left enforcing'); return false; }
   if (word !== '01000100') { log(`unexpected enforcing word 0x${word}: SELinux left enforcing`); return false; }
   await shell(`/sbin/busybox devmem 0x${(base + 1).toString(16)} 8 0x00`);
-  const ok = (await shell('cat /sys/fs/selinux/enforce 2>/dev/null; true')).trim() === '0';
+  // the change can show a moment later (see Goggles.java), so look a few times before calling it failed
+  let ok = false;
+  for (let i = 0; i < 6 && !ok; i++) {
+    if (i) await sleep(200);
+    ok = (await shell('cat /sys/fs/selinux/enforce 2>/dev/null; true')).trim() === '0';
+  }
   log(ok ? 'SELinux permissive' : 'SELinux write did not take');
   return ok;
 }

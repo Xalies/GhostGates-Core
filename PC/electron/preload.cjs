@@ -1,12 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('ghostgatesDesktop', {
-  controllerStatus: () => ipcRenderer.invoke('controller:status'),
-  onControllerSample: callback => { ipcRenderer.on('controller:sample', (_event, sample) => callback(sample)); },
-  onControllerStatus: callback => { ipcRenderer.on('controller:status', (_event, error) => callback(error)); },
   listDevices: () => ipcRenderer.invoke('goggles:list'),
   gogglesUsbStatus: () => ipcRenderer.invoke('goggles:usb-status'),
   enableGogglesAdb: () => ipcRenderer.invoke('goggles:enable-adb'),
+  gogglesArState: () => ipcRenderer.invoke('goggles:ar-state'),
+  syncGoggles: courses => ipcRenderer.invoke('goggles:sync', courses),
+  startGogglesAr: () => ipcRenderer.invoke('goggles:ar-start'),
+  hasCoreUpdates: () => ipcRenderer.invoke('goggles:updates-available'),
+  openCoreUpdates: () => ipcRenderer.invoke('goggles:updates'),
   checkDevice: serial => ipcRenderer.invoke('goggles:check', serial),
   sendCommand: (serial, action, mode) => ipcRenderer.invoke('goggles:command', serial, action, mode),
   startLive: serial => ipcRenderer.invoke('goggles:live-start', serial),
@@ -27,9 +29,6 @@ contextBridge.exposeInMainWorld('ghostgatesDesktop', {
   onPhoneChanges: callback => { ipcRenderer.on('track:phone-changes', (_event, text) => callback(text)); },
   closeTrackShare: () => ipcRenderer.invoke('track:share-close'),
   onTrackServed: callback => { ipcRenderer.on('track:served', (_event, served) => callback(served)); },
-  // an add-on's own channels (electron/addons/, the full version): only names under "addon:"
-  addonInvoke: (channel, ...args) => ipcRenderer.invoke(`addon:${channel}`, ...args),
-  onAddon: (channel, callback) => { ipcRenderer.on(`addon:${channel}`, (_event, data) => callback(data)); },
   mapTile: (source, z, x, y) => ipcRenderer.invoke('map:tile', source, z, x, y),
   mapSearch: query => ipcRenderer.invoke('map:search', query),
 });

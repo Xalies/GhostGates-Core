@@ -1,3 +1,4 @@
+import { drawPlate, drawWithFont, token, tokenHex } from '../theme';
 import * as THREE from 'three';
 import type { Game } from '../core/game';
 import { routes } from '../core/game';
@@ -54,9 +55,9 @@ function courseHeading(gates: readonly Gate[], i: number, closes: boolean): numb
 }
 
 /** A label that keeps the same size on screen at any zoom. */
-function makeLabel(color = '#f3f3f2') {
+function makeLabel(color = '#fff', outline = 'rgba(255, 255, 255, .35)') {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
+  canvas.width = 384;
   canvas.height = 64;
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
@@ -64,26 +65,17 @@ function makeLabel(color = '#f3f3f2') {
     map: texture, transparent: true, depthTest: false, sizeAttenuation: false,
   }));
   sprite.renderOrder = 10;
-  sprite.scale.set(0.16, 0.04, 1);
+  sprite.scale.set(0.228, 0.038, 1);
   let current = '';
   return {
     sprite,
     set(text: string) {
       if (text === current) return;
       current = text;
-      const ctx = canvas.getContext('2d')!;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.font = '600 34px "Segoe UI", sans-serif';
-      const width = Math.min(canvas.width - 4, ctx.measureText(text).width + 28);
-      ctx.fillStyle = 'rgba(26, 26, 24, 0.86)';
-      ctx.beginPath();
-      ctx.roundRect((canvas.width - width) / 2, 6, width, 52, 10);
-      ctx.fill();
-      ctx.fillStyle = color;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text, canvas.width / 2, 33);
-      texture.needsUpdate = true;
+      drawWithFont(() => {
+        drawPlate(canvas, current, color, outline);
+        texture.needsUpdate = true;
+      });
     },
     dispose() { texture.dispose(); sprite.material.dispose(); },
   };
@@ -143,14 +135,14 @@ export function setupEditor(game: Game, scene: THREE.Scene, camera: THREE.Camera
   const edge = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints([
     new THREE.Vector3(-FIELD, 0, -FIELD), new THREE.Vector3(FIELD, 0, -FIELD),
     new THREE.Vector3(FIELD, 0, FIELD), new THREE.Vector3(-FIELD, 0, FIELD),
-  ]), new THREE.LineBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.8, toneMapped: false }));
+  ]), new THREE.LineBasicMaterial({ color: tokenHex('best'), transparent: true, opacity: 0.8, toneMapped: false }));
   grid.add(edge);
   /** the middle of what the view shows: a pinned course's grid is drawn round it (it has no centre of its own) */
   const viewCentre = { x: 0, z: 0 };
 
   // the gate about to be placed, in both shapes (the draft's shows)
-  const previewSquare = createGateMesh(0.5, 0xffaa66, true);
-  const previewRing = createGateMesh(0.5, 0xffaa66, true, true);
+  const previewSquare = createGateMesh(0.5, tokenHex('accent'), true, false, false, 0.05);
+  const previewRing = createGateMesh(0.5, tokenHex('accent'), true, true, false, 0.05);
   const preview = new THREE.Group();
   preview.add(previewSquare, previewRing);
   preview.visible = false;
@@ -160,27 +152,27 @@ export function setupEditor(game: Game, scene: THREE.Scene, camera: THREE.Camera
   const overlay = new THREE.Group();
   overlay.visible = false;
   scene.add(overlay);
-  const legMaterial = new THREE.LineBasicMaterial({ color: 0xf3f3f2, transparent: true, opacity: 0.75, depthTest: false });
-  const closingMaterial = new THREE.LineDashedMaterial({ color: 0xf3f3f2, transparent: true, opacity: 0.5, dashSize: 1.5, gapSize: 1, depthTest: false });
+  const legMaterial = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.75, depthTest: false });
+  const closingMaterial = new THREE.LineDashedMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, dashSize: 1.5, gapSize: 1, depthTest: false });
   const stemMaterial = new THREE.LineDashedMaterial({ color: 0xc3e3e5, transparent: true, opacity: 0.6, dashSize: 0.6, gapSize: 0.6 });
   const legLabels: Label[] = [];
 
   // the leg from the last gate to the gate about to be placed
   const previewLeg = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
-    new THREE.LineDashedMaterial({ color: 0xffaa66, dashSize: 1.2, gapSize: 0.8, depthTest: false }));
+    new THREE.LineDashedMaterial({ color: tokenHex('accent'), dashSize: 1.2, gapSize: 0.8, depthTest: false }));
   previewLeg.renderOrder = 9;
   previewLeg.visible = false;
-  const previewLabel = makeLabel('#ffbd8c');
+  const previewLabel = makeLabel('#fff', token('accent'));
   previewLabel.sprite.visible = false;
   scene.add(previewLeg, previewLabel.sprite);
 
   // the Home Point: the field's origin, where the drone starts in the simulator
   const homePoint = new THREE.Group();
   const homePointRing = new THREE.Mesh(new THREE.RingGeometry(1.6, 2, 40),
-    new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.9, depthTest: false, toneMapped: false }));
+    new THREE.MeshBasicMaterial({ color: tokenHex('best'), transparent: true, opacity: 0.9, depthTest: false, toneMapped: false }));
   homePointRing.rotation.x = -Math.PI / 2;
   homePointRing.renderOrder = 7;
-  const homePointLabel = makeLabel('#ffd166');
+  const homePointLabel = makeLabel('#fff', token('best'));
   homePointLabel.set('Home Point');
   homePointLabel.sprite.position.y = 2.5;
   homePoint.add(homePointRing, homePointLabel.sprite);
@@ -939,7 +931,7 @@ export function setupEditor(game: Game, scene: THREE.Scene, camera: THREE.Camera
     },
     placementHeight,
     deselect: () => select(-1),
-    /** the course's lines and distances, also without the editor (the Sync with phone overview) */
+    /** the course's lines and distances, also without the editor (the Sync overview) */
     showLines(shown: boolean) { overlay.visible = active || shown; },
     /** the view looks at this point of the ground (scene metres) */
     follow(x: number, z: number) {

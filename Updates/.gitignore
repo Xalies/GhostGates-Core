@@ -1,0 +1,4 @@
+build/
+!/updater/go.mod
+/updater/core-updater
+/updater/trust_generated.go

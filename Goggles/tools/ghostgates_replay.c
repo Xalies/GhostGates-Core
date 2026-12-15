@@ -63,15 +63,18 @@ int main(int argc, char **argv) {
     core_beep = beep_log;
     g_rec = 0, g_rec_t0 = 0;
     float f = 814;
+    int legacy_radius = 1;
     char line[256];
     long pos0 = ftell(in);
     if (fgets(line, sizeof(line), in) && line[0] == '#') {
         char *p = strstr(line, " f ");
         if (p) f = (float)atof(p + 3);
+        legacy_radius = strstr(line, " arena diameter") == NULL;
     } else {
         fseek(in, pos0, SEEK_SET);
     }
     core_init(cpath, 0, 1, f, delay);
+    core_replay_legacy_arena(legacy_radius);
     core_set_origin(0, 0);
 
     uint32_t *px = malloc((size_t)W * H * 4);
@@ -136,7 +139,10 @@ int main(int argc, char **argv) {
             if (sscanf(ev, "B %lf %d", &te, &d) == 2) core_button(te, d);
         } else if (!strcmp(tag, "U")) {
             int k, d;
-            if (sscanf(ev, "U %lf %d %d", &te, &k, &d) == 3) core_key(te, k, d);
+            if (sscanf(ev, "U %lf %d %d", &te, &k, &d) != 3) continue;
+            if (k == 8) { /* retired single-shot input, never a dial press */
+                if (d == 1) core_cmd(te, "button shot");
+            } else core_key(te, k, d);
         } else if (!strcmp(tag, "M")) {
             char m[128];
             if (sscanf(ev, "M %lf %127[^\n]", &te, m) == 2) core_cmd(te, m);

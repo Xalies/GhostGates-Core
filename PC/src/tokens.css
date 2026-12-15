@@ -1,0 +1,42 @@
+/* The look of GhostGates, taken from what the goggles draw (Goggles/src/ghostgates_core.c). The phone app has the same
+   names and values in Android/app/src/main/res/values/colors.xml: change both. */
+@font-face {
+  font-family: 'GG Display'; /* Orbitron, the goggles' font (fonts/OFL-Orbitron.txt) */
+  src: url('./fonts/Orbitron.ttf') format('truetype');
+  font-weight: 400 900;
+  font-display: block;
+}
+:root {
+  /* surfaces: the goggles' blue-black glass, 0C1014 */
+  --gg-ground: #05080b;
+  --gg-panel: #0c1014;
+  --gg-raised: #182027;
+  --gg-hover: #242e37;
+  --gg-line: #2b3640;
+  --gg-glass: rgba(12, 16, 20, .8);
+  /* text */
+  --gg-ink: #f5f8fa;
+  --gg-muted: #b0b8c0;
+  --gg-dim: #8c97a2;
+  /* orange: the HUD, outlines, and what a press acts on (black text on it) */
+  --gg-accent: #ff7a1a;
+  --gg-on-accent: #000;
+  --gg-accent-line: rgba(255, 122, 26, .75);
+  --gg-accent-soft: rgba(255, 122, 26, .14);
+  /* states, the same in the goggles */
+  --gg-best: #ffd020;
+  --gg-target: #20d0ff;
+  --gg-good: #40ff60;
+  --gg-near: #ffb020;
+  --gg-bad: #ff4040;
+  --gg-bad-ink: #ff7a70;
+  /* shapes: two corners cut off, top left and bottom right (corner-shape: bevel in style.css) */
+  --gg-panel-radius: 16px 0;
+  --gg-control-radius: 9px 0;
+  --gg-plate-radius: 6px 0;
+  --gg-stroke: 1.5px;
+  --gg-gap: 18px;
+  /* type: Orbitron for names, titles, buttons and numbers; the system's font for anything to read */
+  --gg-display: 'GG Display', 'Segoe UI', system-ui, sans-serif;
+  --gg-text: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+}

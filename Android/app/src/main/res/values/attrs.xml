@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <declare-styleable name="CutDrawable">
+        <attr name="cutFill" format="color" />
+        <attr name="cutLine" format="color" />
+        <attr name="cutSize" format="dimension" />
+    </declare-styleable>
+</resources>

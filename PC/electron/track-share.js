@@ -8,7 +8,7 @@
 // Who wins is decided in src/course-library.ts and the phone's CourseLibrary.java, in the same way.
 // An older phone app asks "GHOSTGATES-TRACK?" and gets the editor's course: "GHOSTGATES-TRACK 1\n<name>\n<course text>".
 // The course text is ghostgates-pc's export format (Save file).
-// The port is open only between start() and stop(): while the Sync with phone screen is on (main.js).
+// The port is open only between start() and stop(): while the Sync screen is on (main.js).
 import { createSocket } from 'node:dgram';
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';

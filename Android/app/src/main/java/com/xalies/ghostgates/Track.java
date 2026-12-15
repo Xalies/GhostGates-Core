@@ -26,7 +26,7 @@ import java.util.Set;
  * without one it is a loop like any other.
  * A "# gps: lat lon" line (degrees) makes it a GPS track: the goggles put the gates at their real places
  * instead of round the drone. A goggles course file (lat lon in radians) is also accepted, as a GPS track
- * with its first gate as the Home Point.
+ * with its first gate as the Home Point. Lines an add-on owns are kept as they are; in Core they are left out.
  */
 final class Track {
     static final int PORT = 47321;          // GhostGates PC answers "GHOSTGATES-TRACK?" here (electron/track-share.js)
@@ -36,6 +36,7 @@ final class Track {
     private static final float GATE_SIZE = 4f;
     /** a gate's colour at the end of its line */
     private static final java.util.regex.Pattern COLOUR = java.util.regex.Pattern.compile("#([0-9a-fA-F]{6})$");
+    private static final java.util.regex.Pattern RACE_GROUP = java.util.regex.Pattern.compile("# race: (?:solo|[0-3] [a-z0-9-]{1,32})");
 
     final String name;
     final List<float[]> gates;              // {north, east, up, heading_deg, size, ring 1/0, colour 0xRRGGBB or -1}
@@ -45,9 +46,15 @@ final class Track {
     final double[] map;
     /** "# route: point": kept, and flown from gate 1 to the last gate where an add-on does that (see flownOnce) */
     final boolean point;
+    /** The editor's Race menu grouping travels with the file even if a course has been renamed. */
+    private final String raceGroup;
+    /** lines an add-on owns (Addons.COURSE_LINES), as they were */
+    final List<String> extra;
 
-    private Track(String name, List<float[]> gates, double[] gps, double[] map, boolean point) {
+    private Track(String name, List<float[]> gates, double[] gps, double[] map, boolean point, List<String> extra, String raceGroup) {
         this.point = point;
+        this.raceGroup = raceGroup;
+        this.extra = Collections.unmodifiableList(extra);
         this.name = name;
         this.gates = Collections.unmodifiableList(gates);
         this.gps = gps;
@@ -56,16 +63,22 @@ final class Track {
 
     static Track parse(String text, String fallbackName) throws IOException {
         String name = null;
+        String raceGroup = null;
         List<float[]> gates = new ArrayList<>();
         Boolean ned = null;
         double lat0 = 0, lon0 = 0;
         double[] gps = null, map = null;
         boolean point = false;
+        List<String> extra = new ArrayList<>();
         int lineNo = 0;
+        lines:
         for (String raw : text.split("\n")) {
             lineNo++;
             String trimmed = raw.trim();
+            for (String start : Addons.COURSE_LINES)
+                if (trimmed.startsWith(start)) { extra.add(trimmed); continue lines; }
             if (trimmed.startsWith("# name:")) { name = trimmed.substring(7).trim(); continue; }
+            if (RACE_GROUP.matcher(trimmed).matches()) { raceGroup = trimmed; continue; }
             if (trimmed.equals("# route: point")) { point = true; continue; }
             if (trimmed.startsWith("# gps:")) {
                 String[] p = trimmed.substring(6).trim().split("\\s+");
@@ -124,7 +137,7 @@ final class Track {
         name = title(name);
         // a goggles course is already at real places: keep it there
         if (ned == Boolean.FALSE && gps == null) gps = new double[] {Math.toDegrees(lat0), Math.toDegrees(lon0)};
-        return new Track(name, gates, gps, gps == null ? map : null, point);
+        return new Track(name, gates, gps, gps == null ? map : null, point, extra, raceGroup);
     }
 
     /** a title as the PC writes it, so that both know the course by the same one */
@@ -139,11 +152,13 @@ final class Track {
     /** the same course to fly: name, gates and GPS place */
     boolean sameAs(Track other) { return text(false).equals(other.text(false)); }
 
-    private String text(boolean withMap) {
+    private String text(boolean withMetadata) {
         StringBuilder out = new StringBuilder("# name: ").append(name).append('\n');
+        if (withMetadata && raceGroup != null) out.append(raceGroup).append('\n');
         if (point) out.append("# route: point\n");
-        if (withMap && map != null) out.append(String.format(Locale.US, "# map: %.7f %.7f\n", map[0], map[1]));
+        if (withMetadata && map != null) out.append(String.format(Locale.US, "# map: %.7f %.7f\n", map[0], map[1]));
         if (gps != null) out.append(String.format(Locale.US, "# gps: %.7f %.7f\n", gps[0], gps[1]));
+        for (String l : extra) out.append(l).append('\n');
         for (float[] g : gates)
             out.append(String.format(Locale.US, "N %.2f %.2f %.1f %.1f %.1f%s%s\n", g[0], g[1], g[2], g[3], g[4], g[5] != 0 ? " ring" : "",
                     g[6] >= 0 ? String.format(Locale.US, " #%06X", (int) g[6]) : ""));

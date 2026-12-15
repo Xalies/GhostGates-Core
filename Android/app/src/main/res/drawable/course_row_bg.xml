@@ -1,19 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ripple xmlns:android="http://schemas.android.com/apk/res/android"
-    android:color="@color/divider">
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:color="@color/gg_line">
     <item>
         <selector>
             <item android:state_selected="true">
-                <shape>
-                    <solid android:color="#FF494842" />
-                    <corners android:radius="10dp" />
-                </shape>
+                <drawable class="com.xalies.ghostgates.CutDrawable"
+    app:cutFill="@color/gg_accent_soft"
+    app:cutLine="@color/gg_accent_line"
+    app:cutSize="10dp" />
             </item>
             <item>
-                <shape>
-                    <solid android:color="@color/btn_command" />
-                    <corners android:radius="10dp" />
-                </shape>
+                <drawable class="com.xalies.ghostgates.CutDrawable"
+    app:cutFill="@color/gg_raised"
+    app:cutSize="10dp" />
             </item>
         </selector>
     </item>

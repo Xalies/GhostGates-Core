@@ -1,26 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The look of GhostGates, taken from what the goggles draw (Goggles/src/ghostgates_core.c). The PC app has the same
+     names and values in PC/src/tokens.css: change both. The map and the live view paint with the constants of
+     SpotterView. -->
 <resources>
-    <color name="bg_dark">#FF10100F</color>
-    <color name="bg_surface">#FF1A1A18</color>
-    <color name="bg_card">#FF292927</color>
-    <color name="accent_green">#FF274236</color>
-    <color name="accent_red">#FF663834</color>
-    <color name="accent_blue">#FF32434A</color>
-    <color name="accent_amber">#FF60442F</color>
-    <color name="accent_purple">#FF49414D</color>
-    <color name="text_primary">#FFF3F3F2</color>
-    <color name="text_secondary">#FFD0CEC7</color>
-    <color name="text_muted">#FFA6A49D</color>
-    <color name="btn_command">#FF2C2C29</color>
-    <color name="status_running">#FF00FF64</color>
-    <color name="status_idle">#FFFFFFFF</color>
-    <color name="status_busy">#FF60442F</color>
-    <color name="gate_green">#FF00FF40</color>
-    <color name="drone_cyan">#FF00DCFF</color>
-    <color name="bug_orange">#FFF08020</color>
-    <color name="ring_cyan">#FF20D0FF</color>
-    <color name="hold_amber">#FFFFA970</color>
-    <color name="divider">#1FFFFFFF</color>
+    <!-- surfaces: the goggles' blue-black glass, 0C1014 -->
+    <color name="gg_ground">#FF05080B</color>
+    <color name="gg_panel">#FF0C1014</color>
+    <color name="gg_raised">#FF182027</color>
+    <color name="gg_line">#FF2B3640</color>
+    <!-- text -->
+    <color name="gg_ink">#FFF5F8FA</color>
+    <color name="gg_muted">#FFB0B8C0</color>
+    <color name="gg_dim">#FF8C97A2</color>
+    <!-- orange: outlines, and what a press acts on (black text on it); soft is 14 % of it on gg_panel -->
+    <color name="gg_accent">#FFFF7A1A</color>
+    <color name="gg_on_accent">#FF000000</color>
+    <color name="gg_accent_line">#BFFF7A1A</color>
+    <color name="gg_accent_soft">#FF2E1F15</color>
+    <!-- states, the same in the goggles -->
+    <color name="gg_best">#FFFFD020</color>
+    <color name="gg_target">#FF20D0FF</color>
+    <color name="gg_good">#FF40FF60</color>
+    <color name="gg_near">#FFFFB020</color>
+    <color name="gg_bad">#FFFF4040</color>
     <!-- the launcher icon's background, the same as GhostGates PC's icon -->
     <color name="ic_launcher_bg">#FF1A1A18</color>
 </resources>

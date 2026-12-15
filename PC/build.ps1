@@ -6,8 +6,8 @@
 #   .\build.ps1 -Goggles       also (re)build the goggles binaries first (needs the Android NDK + DJI deps)
 #   .\build.ps1 -SkipInstall   assume node_modules is already good; skip npm install
 #
-# The app streams to the goggles using binaries from the Goggles folder
-# (..\Goggles\out: g3display and g3cap-pc), built by ..\Goggles\build.ps1; the installer carries them.
+# The app streams to the goggles, and installs GhostGates on them, with the programs from the Goggles folder
+# (..\Goggles\out, see electron-builder.yml), built by ..\Goggles\build.ps1; the installer carries them.
 param(
     [switch]$Dev,
     [switch]$Clean,
@@ -65,8 +65,8 @@ foreach ($bin in 'g3display', 'g3cap-pc') {
     }
 }
 
-# without the add-ons (src/addons, electron/addons) this is GhostGates Core PC: its own name, so both can be installed
-$core = -not (Test-Path 'src\addons') -and -not (Test-Path 'electron\addons')
+# Without src/addons this is GhostGates Core PC. Its own name lets both versions install side by side.
+$core = -not (Test-Path 'src\addons')
 if ($core) {
     Step 'Building GhostGates Core PC: the Windows installer and portable EXE'
     npm run package:win -- --config electron-builder.core.yml

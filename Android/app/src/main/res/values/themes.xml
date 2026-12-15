@@ -1,51 +1,56 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.GhostGates" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/text_primary</item>
-        <item name="colorPrimaryContainer">@color/bg_card</item>
-        <item name="colorOnPrimary">@color/bg_dark</item>
-        <item name="colorSecondary">@color/accent_blue</item>
-        <item name="colorSecondaryContainer">@color/bg_card</item>
-        <item name="colorOnSecondaryContainer">@color/text_primary</item>
-        <item name="colorSurface">@color/bg_surface</item>
-        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorPrimary">@color/gg_accent</item>
+        <item name="colorPrimaryContainer">@color/gg_raised</item>
+        <item name="colorOnPrimary">@color/gg_on_accent</item>
+        <item name="colorSecondary">@color/gg_accent</item>
+        <item name="colorSecondaryContainer">@color/gg_raised</item>
+        <item name="colorOnSecondaryContainer">@color/gg_ink</item>
+        <item name="colorSurface">@color/gg_panel</item>
+        <item name="colorOnSurface">@color/gg_ink</item>
         <!-- messages at the bottom (Snackbar) -->
-        <item name="colorSurfaceInverse">@color/bg_card</item>
-        <item name="colorOnSurfaceInverse">@color/text_primary</item>
-        <item name="colorPrimaryInverse">@color/hold_amber</item>
-        <item name="colorError">@color/accent_red</item>
-        <item name="android:windowBackground">@color/bg_dark</item>
-        <item name="android:statusBarColor">@color/bg_dark</item>
-        <item name="android:navigationBarColor">@color/bg_dark</item>
+        <item name="colorSurfaceInverse">@color/gg_raised</item>
+        <item name="colorOnSurfaceInverse">@color/gg_ink</item>
+        <item name="colorPrimaryInverse">@color/gg_accent</item>
+        <item name="colorError">@color/gg_bad</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.GhostGates.Dialog</item>
+        <item name="snackbarStyle">@style/Widget.GhostGates.Snackbar</item>
+        <item name="snackbarButtonStyle">@style/Widget.GhostGates.Button.Text</item>
+        <item name="android:windowBackground">@color/gg_ground</item>
+        <item name="android:statusBarColor">@color/gg_ground</item>
+        <item name="android:navigationBarColor">@color/gg_ground</item>
     </style>
 
     <style name="Widget.GhostGates.Button.Primary" parent="Widget.Material3.Button">
         <item name="backgroundTint">@color/session_primary_bg</item>
         <item name="android:textColor">@color/session_primary_text</item>
-        <item name="android:textSize">14sp</item>
-        <item name="android:textAllCaps">false</item>
-        <item name="cornerRadius">10dp</item>
+        <item name="android:textSize">13sp</item>
+        <item name="fontFamily">@font/gg_display</item>
+        <item name="android:fontFamily">@font/gg_display</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="shapeAppearance">@style/GgCut</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:paddingStart">12dp</item>
         <item name="android:paddingEnd">12dp</item>
     </style>
 
-    <style name="Widget.GhostGates.Button.Danger" parent="Widget.Material3.Button">
-        <item name="backgroundTint">@color/accent_red</item>
-        <item name="android:textColor">@color/text_primary</item>
-        <item name="android:textSize">14sp</item>
-        <item name="cornerRadius">12dp</item>
-    </style>
-
     <style name="Widget.GhostGates.Button.Command" parent="Widget.Material3.Button.TonalButton">
         <item name="backgroundTint">@color/session_command_bg</item>
         <item name="android:textColor">@color/session_command_text</item>
-        <item name="android:textSize">13sp</item>
-        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">12sp</item>
+        <item name="fontFamily">@font/gg_display</item>
+        <item name="android:fontFamily">@font/gg_display</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0</item>
         <item name="android:minWidth">0dp</item>
         <item name="android:paddingStart">10dp</item>
         <item name="android:paddingEnd">10dp</item>
-        <item name="cornerRadius">8dp</item>
+        <item name="shapeAppearance">@style/GgCut</item>
+        <item name="strokeColor">@color/gg_outline</item>
+        <item name="strokeWidth">1.5dp</item>
     </style>
 
     <style name="Widget.GhostGates.IconButton" parent="">
@@ -57,27 +62,43 @@
         <item name="android:focusable">true</item>
     </style>
 
-    <style name="Widget.GhostGates.Chip.Mode" parent="Widget.Material3.Chip.Filter">
-        <item name="chipBackgroundColor">@color/mode_chip_bg</item>
-        <item name="android:textColor">@color/mode_chip_text</item>
-        <item name="chipStrokeWidth">0dp</item>
-        <item name="checkedIconVisible">false</item>
-        <item name="android:textSize">14sp</item>
-        <item name="chipMinHeight">40dp</item>
-    </style>
-
-    <style name="Widget.GhostGates.Card" parent="Widget.Material3.CardView.Filled">
-        <item name="cardBackgroundColor">@color/bg_card</item>
-        <item name="cardCornerRadius">14dp</item>
-    </style>
-
-    <style name="TextAppearance.GhostGates.Section" parent="TextAppearance.Material3.LabelMedium">
-        <item name="android:textColor">@color/text_secondary</item>
-        <item name="android:letterSpacing">0</item>
-    </style>
-
     <style name="TextAppearance.GhostGates.Body" parent="TextAppearance.Material3.BodyMedium">
-        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textColor">@color/gg_muted</item>
         <item name="android:textSize">14sp</item>
+    </style>
+    <style name="Widget.GhostGates.Button.Text" parent="Widget.Material3.Button.TextButton">
+        <item name="android:textColor">@color/gg_accent</item>
+        <item name="android:textSize">13sp</item>
+        <item name="fontFamily">@font/gg_display</item>
+        <item name="android:fontFamily">@font/gg_display</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="shapeAppearance">@style/GgCut</item>
+    </style>
+
+    <style name="Widget.GhostGates.Snackbar" parent="Widget.Material3.Snackbar">
+        <item name="shapeAppearance">@style/GgCut</item>
+    </style>
+
+    <style name="ThemeOverlay.GhostGates.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="materialAlertDialogTitleTextStyle">@style/TextAppearance.GhostGates.DialogTitle</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.GhostGates.Button.Text</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.GhostGates.Button.Text</item>
+    </style>
+
+    <style name="TextAppearance.GhostGates.DialogTitle" parent="MaterialAlertDialog.Material3.Title.Text">
+        <item name="android:textColor">@color/gg_ink</item>
+        <item name="android:textSize">18sp</item>
+        <item name="fontFamily">@font/gg_display</item>
+        <item name="android:fontFamily">@font/gg_display</item>
+    </style>
+
+    <!-- two corners cut off, top left and bottom right -->
+    <style name="GgCut" parent="">
+        <item name="cornerFamily">cut</item>
+        <item name="cornerSizeTopLeft">10dp</item>
+        <item name="cornerSizeTopRight">0dp</item>
+        <item name="cornerSizeBottomRight">10dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
     </style>
 </resources>

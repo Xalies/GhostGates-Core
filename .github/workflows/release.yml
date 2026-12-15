@@ -4,12 +4,15 @@
 #   - Actions > Release > Run workflow: the version is the one typed in, else PC/package.json's; the tag
 #     v<version> is made on the commit that was built.
 #   - or push a tag v1.2.3: builds and releases that version.
+#   - or from another workflow (workflow_call): in the private repo, "Release full and Core" runs it for the full
+#     version.
 # Running it again for a version that already has a release replaces that release's files.
 # The goggles programs link DJI's display libraries, which cannot be in the repo: CI links them against
 # stand-ins with the same names (Goggles/tools/make_stub_libs.ps1); the goggles load the real ones.
 # Android release signing uses these repository secrets (Settings > Secrets and variables > Actions):
 #   ANDROID_KEYSTORE_BASE64 (the .jks file, base64), ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
-#   ANDROID_KEY_PASSWORD. Without them the APK is signed with a throwaway debug key (see the release notes).
+#   ANDROID_KEY_PASSWORD. Core uses the same key for its signed goggles update and requires all four.
+#   Full builds without them retain the debug APK fallback.
 name: Release
 
 on:
@@ -24,6 +27,16 @@ on:
       draft:
         description: 'Make a draft release (publish it yourself on GitHub)'
         type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+        default: ''
+      draft:
+        type: boolean
+        required: false
         default: false
 
 permissions:
@@ -82,6 +95,12 @@ jobs:
           cache: npm
           cache-dependency-path: PC/package-lock.json
 
+      - uses: actions/setup-go@v7
+        if: steps.version.outputs.core == 'true'
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: Updates/updater/go.sum
+
       - name: Android NDK and CMake
         run: |
           $sdk = $env:ANDROID_SDK_ROOT
@@ -110,14 +129,24 @@ jobs:
           $v = '${{ steps.version.outputs.name }}'
           $props = @("-PghostgatesVersionName=$v", "-PghostgatesVersionCode=${{ steps.version.outputs.code }}")
           New-Item -ItemType Directory -Force ../dist | Out-Null
+          $core = '${{ steps.version.outputs.core }}' -eq 'true'
+          if ($core -and !$env:KEYSTORE_B64) { throw 'Core Software Updates requires the Android release signing secrets.' }
           if ($env:KEYSTORE_B64) {
             $ks = Join-Path $env:RUNNER_TEMP 'release.jks'
             [IO.File]::WriteAllBytes($ks, [Convert]::FromBase64String($env:KEYSTORE_B64))
             $env:GHOSTGATES_KEYSTORE = $ks
-            ./gradlew.bat --no-daemon :app:assembleRelease @props
-            if ($LASTEXITCODE) { throw "Android release build failed ($LASTEXITCODE)" }
+            try {
+              if ($core) {
+                $pin = '../Updates/build/core-public.der'
+                & ../Updates/package/package.ps1 -Root .. -Version $v -Out ../dist -PublicKey $pin
+                & ../Updates/build.ps1 -Version $v -PublicKey $pin
+              }
+              ./gradlew.bat --no-daemon :app:assembleRelease @props
+              if ($LASTEXITCODE) { throw "Android release build failed ($LASTEXITCODE)" }
+            } finally {
+              Remove-Item -LiteralPath $ks
+            }
             Copy-Item app/build/outputs/apk/release/app-release.apk "../dist/${{ steps.version.outputs.file }}-Android-$v.apk"
-            Remove-Item $ks
             "APK_SIGNED=release" >> $env:GITHUB_ENV
           } else {
             Write-Host '::warning::No Android signing secrets: the APK is signed with a throwaway debug key.'
@@ -156,6 +185,9 @@ jobs:
           )
           if ($env:APK_SIGNED -eq 'debug') {
             $notes += '', '> The APK is signed with a throwaway debug key: uninstall the previous app before installing it.'
+          }
+          if ('${{ steps.version.outputs.core }}' -eq 'true') {
+            $notes += '', 'For wireless goggles updates, choose **Software Updates** in the Core companion, then **More > Software Updates** on the goggles. The goggles fetch **core-update.txt** and the **GhostGates-Core-Goggles** ZIP automatically when you confirm an update.'
           }
           $notes -join "`n" | Set-Content -Encoding utf8 notes.md
           $files = Get-ChildItem dist | ForEach-Object FullName

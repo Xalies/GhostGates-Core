@@ -1,14 +1,15 @@
+import { drawPlate, drawWithFont, token, tokenHex } from './theme';
 import * as THREE from 'three';
 import { Game, routes } from './core/game';
-import { Mode, RunState, RING_R, vec3, DEFAULT_GATE_COLOR, type Gate } from './core/types';
+import { Mode, RunState, RING_R, vec3, DEFAULT_GATE_COLOR, type Gate, type Vec3 } from './core/types';
 import { createDrone, stepDrone, droneSpeed, droneHeight, droneForward, DroneInput } from './core/physics';
-import { serializeCourse, parseCourseFile, type TrackGeo } from './core/course';
-import { setupPhoneShare } from './phone-share';
-import { createCourseLibrary } from './course-library';
+import { serializeCourse, parseCourseFile, courseLinePrefixes, type TrackGeo } from './core/course';
+import { generateVariants, VARIANT_LEVELS } from './core/race-variants';
+import { setupPhoneShare, type SharedCourses } from './phone-share';
+import { setupGogglesSync } from './goggles-sync';
+import { createCourseLibrary, type CourseEntry } from './course-library';
 import { setupMapPanel } from './map-panel';
-import { controllerInput } from './core/controller';
-import { setupControllerPanel } from './controller-panel';
-import { setupDesktopTools, type ControllerSample } from './desktop';
+import { setupDesktopTools } from './desktop';
 import type { Addon, AddonWorkspace } from './addon-api';
 import { setupEditor, cloneGates } from './scene/editor';
 import {
@@ -27,17 +28,21 @@ type CameraView = 'fpv' | 'chase' | 'orbit'; // orbit: the editor and the overvi
 let cameraMode: CameraView = 'fpv';
 /** the app follows the workflow: design the track, test fly it (and stream that to the goggles over USB), send
     it to the phone (which takes it to the goggles); controls sit to one side */
-type Workspace = 'track' | 'flight' | 'share' | 'controls' | string; // string: an add-on's
+type Workspace = 'track' | 'flight' | 'share' | string; // string: an add-on's
 let workspace: Workspace = 'flight';
 let flightCamera: CameraView = 'fpv';
 /** earlier versions of the course and its location, newest last */
-const undoStack: { gates: Gate[]; geo: TrackGeo | null; p2p: boolean }[] = [];
+const undoStack: { gates: Gate[]; geo: TrackGeo | null; p2p: boolean; extra: string[] }[] = [];
+/** the course's lines an add-on owns, as they are in the file */
+let courseExtra: string[] = [];
 const UNDO_DEPTH = 100;
 
 // add-ons (src/addons/*.ts, the full version), installed below once the desktop tools are up, before the page is
 // wired up: they may add tabs and panels
 const addonSpaces = new Map<string, AddonWorkspace>();
 const courseWatchers: (() => void)[] = [];
+let readGateBounds: (() => { floor: number; ceiling: number }) | undefined;
+const frameWatchers: ((t: number, dt: number, pos: Vec3, flying: boolean) => void)[] = [];
 const FIELD = 200; // m: gates stay within this of the Home Point (the editor's grid)
 const EARTH_R = 6_371_000; // the goggles' Earth radius, for moving the Home Point
 const PAN_LIMIT = 1500; // m: how far the editor view can go from the course (the map loads round it)
@@ -55,10 +60,6 @@ const pointSize = new THREE.Vector3(); // scratch for frameCourse
 // ---- input ----
 const keys = new Set<string>();
 let mouseX = 0, mouseY = 0, mouseLocked = false;
-let previousPad: string | undefined;
-let previousButtons: boolean[] = [];
-let nativeController: ControllerSample | null = null;
-let nativeControllerError: string | null = null;
 
 // ---- three.js ----
 const { scene, renderer, camera, setEditorView, setMapShown, setField } = createScene();
@@ -88,28 +89,44 @@ if (!Object.keys(addonModules).length) document.title = 'GhostGates Core PC';
 for (const key of Object.keys(addonModules).sort()) {
   addonModules[key].install({
     addWorkspace: (id, space) => { addonSpaces.set(id, space); },
-    streaming: () => Boolean(desktop.streamSession()?.isStreaming),
     p2p: () => game.p2p,
     setRoute,
     onCourse: callback => { courseWatchers.push(callback); },
+    courseLines: prefix => { courseLinePrefixes.push(prefix); },
+    extra: () => courseExtra,
+    setExtra,
+    gateBounds: read => { readGateBounds = read; },
+    scene,
+    camera,
+    designing: () => editorMode,
+    pickGround: (prompt, done) => editor.pickGround(prompt, done),
+    message: text => editor.message(text),
+    onFrame: callback => { frameWatchers.push(callback); },
+    game,
+    sub: (text, color) => showSub(text, color),
+    beep: n => playBeep(n),
   });
 }
 const library = createCourseLibrary();
+// Remember which set to offer when switching back to its original.
+let viewedSet: string | undefined;
 /** the editor's course as a track file, with its title */
-const currentCourseText = () => serializeCourse(game.gates, library.current().name, geo, game.p2p);
+const currentCourseText = () => serializeCourse(game.gates, library.current().name, geo, game.p2p, courseExtra);
+function sharedCourses(): SharedCourses {
+  const { name, changed } = library.current();
+  const current = { name, text: library.syncText(library.current(), currentCourseText()), gates: game.gates.length, changed };
+  const all = library.list().map(c => c.id === library.current().id ? current
+    : { name: c.name, text: library.syncText(c), gates: loadCourse(c.text).gates.length, changed: c.changed });
+  return { current, all, deleted: library.deleted() };
+}
+const gogglesSync = setupGogglesSync(() => sharedCourses().all);
 const phoneShare = setupPhoneShare({
-  courses() {
-    const { name, changed } = library.current();
-    const current = { name, text: currentCourseText(), gates: game.gates.length, changed };
-    const all = library.list().map(c => c.id === library.current().id ? current
-      : { name: c.name, text: c.text, gates: loadCourse(c.text).gates.length, changed: c.changed });
-    return { current, all, deleted: library.deleted() };
-  },
+  courses: sharedCourses,
   merge({ courses, deleted }) {
     // only what reads as a course comes in, written again by this app
     const good = courses.flatMap(({ name, text, changed }) => {
-      const { gates, geo: at, p2p } = loadCourse(text);
-      return gates.length ? [{ name, text: serializeCourse(gates, name, at, p2p), changed }] : [];
+      const { gates, geo: at, p2p, extra } = loadCourse(text);
+      return gates.length ? [{ name, text: serializeCourse(gates, name, at, p2p, extra), changed }] : [];
     });
     const result = library.merge({ courses: good, deleted });
     if (result.currentTouched) showCourse('');
@@ -133,7 +150,6 @@ const mapPanel = setupMapPanel(scene, {
   mapShown(shown) { setMapShown(shown); editor.setMapShown(shown); },
   message: text => editor.message(text),
 });
-const controlPanel = setupControllerPanel();
 
 // 3D objects
 const gateMeshes: THREE.Group[] = [];
@@ -149,7 +165,7 @@ scene.add(droneMesh);
 const compass = new THREE.Group();
 scene.add(compass);
 for (const [label, nx, ny] of [['N', 0, -80], ['S', 0, 80], ['E', 80, 0], ['W', -80, 0]] as const) {
-  const sprite = makeTextSprite(label, 48, '#e7e6d8');
+  const sprite = makeTextSprite(label, 44, '#fff');
   sprite.position.set(nx, 0.5, ny);
   compass.add(sprite);
 }
@@ -163,6 +179,7 @@ game.events = {
 };
 const saved = loadCourse(library.current().text);
 geo = saved.geo ?? null;
+courseExtra = saved.extra;
 // nothing to set up under Map once the field is found
 (document.getElementById('map-tools') as HTMLDetailsElement).open = !geo;
 game.setGates(saved.gates, saved.p2p);
@@ -175,16 +192,13 @@ const subEl = document.getElementById('sub')!;
 const speedEl = document.getElementById('speed')!;
 const altEl = document.getElementById('alt')!;
 const timerEl = document.getElementById('timer')!;
+const countEl = document.getElementById('count')!;
 const lapsEl = document.getElementById('laps')!;
+let lapsHtml = '';
 const nextEl = document.getElementById('next-gate')!;
 const resultsEl = document.getElementById('results')!;
 const lapStatusEl = document.getElementById('lap-status')!;
-const controllerStatus = document.getElementById('controller-status')!;
-const flightModeLabel = document.getElementById('flight-mode-label')!;
 const pauseIndicator = document.getElementById('pause-indicator')!;
-window.ghostgatesDesktop?.onControllerSample(sample => { nativeController = sample; });
-window.ghostgatesDesktop?.onControllerStatus(error => { nativeControllerError = error; });
-void window.ghostgatesDesktop?.controllerStatus().then(error => { nativeControllerError = error; });
 
 // ---- UI panel ----
 setupPanel();
@@ -199,22 +213,17 @@ function loop() {
   lastT = now;
   dt = Math.min(dt, 0.1);
   if (desktop.liveOpen()) return;
-  const pad = pollController();
-  const analog = pad ? controllerInput(pad, controlPanel.settings) : undefined;
-  const flightMode = controlPanel.flightMode(Boolean(pad));
-  setText(flightModeLabel, flightMode === 'acro' ? 'Acro' : 'Angle');
-  controlPanel.show(analog);
 
   if (flying() && !paused && document.hasFocus()) {
     time += dt;
 
     // drone input
-    const input: DroneInput = analog ?? { throttle: 0, yaw: 0, pitch: 0, roll: 0 };
+    const input: DroneInput = { throttle: 0, yaw: 0, pitch: 0, roll: 0 };
     if (keys.has('w') || keys.has('arrowup')) input.throttle = 1;
     if (keys.has('s') || keys.has('arrowdown')) input.throttle = -1;
     if (keys.has('a') || keys.has('arrowleft')) input.yaw = -1;
     if (keys.has('d') || keys.has('arrowright')) input.yaw = 1;
-    if (mouseLocked && !pad) {
+    if (mouseLocked) {
       input.pitch = -mouseY;
       input.roll = mouseX;
       const decay = Math.exp(-8 * dt);
@@ -226,7 +235,7 @@ function loop() {
     if (keys.has(' ')) input.throttle = 1;
     if (keys.has('shift')) input.throttle = -1;
 
-    stepDrone(drone, input, dt, flightMode);
+    stepDrone(drone, input, dt);
 
     // update game
     game.prev = { ...game.pos };
@@ -238,6 +247,7 @@ function loop() {
     game.speed = droneSpeed(drone);
     game.step(time);
   }
+  for (const watcher of frameWatchers) watcher(time, dt, drone.pos, flying() && !paused);
 
   // ---- render ----
   updateCamera(dt);
@@ -332,6 +342,7 @@ function updateCamera(dt: number) {
 const GATE_FADE = [1, 0.8, 0.62, 0.48, 0.36];
 /** and how much of its brightness the colour keeps (ghostgates_core.c: LAD_DK) */
 const GATE_SHADE = [1, 0.88, 0.79, 0.71, 0.65];
+const SELECTED = tokenHex('accent');
 function syncGateMeshes() {
   for (const gate of gateMeshes) {
     const materials = new Set<THREE.Material>();
@@ -356,10 +367,9 @@ function syncGateMeshes() {
     const p = ned2three(g.pos);
     mesh.position.copy(p);
     mesh.rotation.y = gateRotation(g.hdg);
-    const number = makeTextSprite(String(i + 1), 44, '#f3f3f2', true);
-    number.position.y = g.half + (i === banner ? 1.45 : 0.55);
-    number.scale.set(2, 1, 1);
-    mesh.add(number);
+    const plate = makeGatePlate();
+    plate.position.y = g.half + (i === banner ? 1.55 : 0.6);
+    mesh.add(plate);
     scene.add(mesh);
     gateMeshes.push(mesh);
   }
@@ -385,21 +395,67 @@ function updateGateMeshes() {
     const step = !flying() ? 0 : game.routed && routes.point!.behind(game, i) ? GATE_FADE.length - 1 : Math.min((i - game.next + n) % n, GATE_FADE.length - 1);
     const color = game.gates[i].color ?? DEFAULT_GATE_COLOR;
     const mesh = gateMeshes[i];
+    const shade = (tint: number, keep: number) => { // below 1 towards black, above towards white (ghostgates_core.c: shade)
+      const channel = (shift: number) => {
+        const v = (tint >> shift) & 255;
+        return Math.round(keep > 1 ? v + (255 - v) * (keep - 1) : v * keep) << shift;
+      };
+      return channel(16) | channel(8) | channel(0);
+    };
+    const own = shade(color, GATE_SHADE[step]);
     mesh.children.forEach(child => {
-      if (child instanceof THREE.Mesh && !child.userData.fixed) {
-        const mat = child.material as THREE.MeshStandardMaterial;
-        // the selected gate keeps its colour; a yellow pane inside it marks the selection
-        const pane = Boolean(child.userData.pane), tint = pane && i === selected ? 0xffd166 : color;
-        const channel = (shift: number) => Math.round(((tint >> shift) & 255) * GATE_SHADE[step]) << shift;
-        const shaded = channel(16) | channel(8) | channel(0);
-        mat.color.setHex(shaded);
-        mat.emissive.setHex(shaded);
-        mat.emissiveIntensity = step === 0 ? 0.8 : 0.5;
-        mat.opacity = pane ? (i === selected ? 0.4 : step === 0 ? 0.12 : 0.04) : GATE_FADE[step];
+      if (child instanceof THREE.Sprite) { showGatePlate(child, i, step, own); return; }
+      if (!(child instanceof THREE.Mesh)) return;
+      const mat = child.material as THREE.MeshBasicMaterial, part = child.userData.part as string | undefined;
+      if (part === 'edge') { mat.opacity = 0.45 * GATE_FADE[step]; return; }
+      if (child.userData.fixed) return;
+      if (part === 'pane') { // in flight the opening stays clear; in Design it marks the selected gate
+        mat.color.setHex(i === selected ? SELECTED : color);
+        mat.opacity = flying() ? 0 : i === selected ? 0.4 : 0.08;
+      } else if (part === 'core') {
+        mat.color.setHex(shade(color, 1.66));
+        mat.opacity = 1;
+        child.visible = flying() ? step === 0 : i === selected;
+      } else if (part === 'back') {
+        mat.color.setHex(shade(own, 0.65));
+        mat.opacity = 0.75 * GATE_FADE[step];
+        child.visible = step < 2;
+      } else {
+        mat.color.setHex(own);
+        mat.opacity = GATE_FADE[step];
       }
     });
   }
 }
+
+/** the plate over a gate: its number, and on the next one the distance too, as in the goggles */
+function makeGatePlate(): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 384; canvas.height = 96;
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map, transparent: true, depthTest: false, toneMapped: false, sizeAttenuation: false }));
+  sprite.center.set(0.5, 0.1);
+  sprite.renderOrder = 8;
+  return sprite;
+}
+function showGatePlate(sprite: THREE.Sprite, i: number, step: number, color: number) {
+  const away = distanceTo(game.gates[i].pos);
+  const text = flying() && step === 0 ? `${i + 1}  ${Math.round(away)} M` : String(i + 1);
+  const size = !flying() ? 0.034 : away < 15 ? 0.062 : away < 50 ? 0.046 : 0.036;
+  const wide = Math.tan(camera.fov * Math.PI / 360) / 0.577; // the same size on screen at any lens angle (0.577: 60 degrees)
+  sprite.scale.set(size * 4 * wide, size * wide, 1);
+  sprite.material.opacity = flying() && step > 2 ? 0.6 : 1;
+  const look = `${text} ${color}`;
+  if (sprite.userData.look === look) return;
+  sprite.userData.look = look;
+  const map = sprite.material.map!;
+  drawWithFont(() => {
+    drawPlate(map.image as HTMLCanvasElement, text, '#fff', `#${color.toString(16).padStart(6, '0')}`);
+    map.needsUpdate = true;
+  });
+}
+const distanceTo = (p: { x: number; y: number; z: number }) => Math.hypot(p.x - drone.pos.x, p.y - drone.pos.y, p.z - drone.pos.z);
 
 function updateChallengeMeshes() {
   for (const [index, mesh] of ringMeshes.entries()) {
@@ -425,42 +481,26 @@ function updateHUD() {
   setText(speedEl, (spd * 3.6).toFixed(0));
   setText(altEl, (alt * 3.28084).toFixed(0));
 
-  // timer
-  if (game.run === RunState.Count) {
-    const cd = game.countdown(time);
-    timerEl.textContent = Math.ceil(cd).toString();
-    timerEl.style.fontSize = '48px';
-    timerEl.style.color = '#ffb020';
-  } else if (game.run === RunState.Go) {
-    const elapsed = time - game.runT0;
-    if (game.mode === Mode.Rings) {
-      timerEl.textContent = game.ringsClock.toFixed(1);
-      timerEl.style.color = game.ringsClock < 5 ? '#ff4040' : '#00e0ff';
-    } else if (game.mode === Mode.Race) {
-      timerEl.textContent = game.fmtTime(elapsed);
-      timerEl.style.color = '#fff';
-    } else {
-      timerEl.textContent = '';
-    }
-    timerEl.style.fontSize = '32px';
-  } else if (game.run === RunState.Done && time - game.doneT < 15) {
-    timerEl.textContent = game.fmtTime(game.score);
-    timerEl.style.color = game.scorePb ? '#00ff41' : '#fff';
-    timerEl.style.fontSize = '36px';
-  } else {
-    timerEl.textContent = '';
+  // the timer at the top, with the lap and the best one as the goggles write them
+  const running = game.run === RunState.Go && game.mode !== Mode.Free && game.mode !== Mode.Train;
+  setText(countEl, game.run === RunState.Count ? Math.ceil(game.countdown(time)).toString() : '');
+  let timer = '';
+  if (running) timer = game.mode === Mode.Rings ? game.ringsClock.toFixed(1) : game.fmtTime(time - game.runT0);
+  else if (game.run !== RunState.Count && game.gates.length && game.mode !== Mode.Rings) {
+    const lap = game.routed ? routes.point!.lap : 'LAP';
+    timer = `${lap} ${game.lapOn ? game.fmtTime(time - game.lapT0) : '-:--.-'}${game.best ? `  BEST ${game.fmtTime(game.best)}` : ''}`;
   }
+  setText(timerEl, timer);
+  timerEl.classList.toggle('is-run', running);
+  timerEl.style.color = game.mode === Mode.Rings && running && game.ringsClock < 5 ? token('bad') : '';
 
-  let progress = game.gates.length ? `Gate ${game.next + 1} / ${game.gates.length}` : '—';
+  const next = game.gates[game.next];
+  let progress = next ? `Gate ${game.next + 1}/${game.gates.length}  ${Math.round(distanceTo(next.pos))} M` : 'No gates';
 
-  // laps
-  if (game.hist.length) {
-    lapsEl.innerHTML = game.hist.map((l, i) =>
-      `<div${i === 0 ? ' style="color:#00ff41"' : ''}>${game.fmtTime(l)}</div>`
-    ).join('');
-  } else {
-    lapsEl.textContent = '';
-  }
+  // the laps flown, the best one in yellow
+  const laps = game.hist.length ? `<span class="metric-label">${game.routed ? 'Runs' : 'Laps'}</span>${game.hist.map(l =>
+    `<div${game.best && Math.abs(l - game.best) < 0.006 ? ' class="is-best"' : ''}>${game.fmtTime(l)}</div>`).join('')}` : '';
+  if (laps !== lapsHtml) lapsEl.innerHTML = lapsHtml = laps;
 
   // rings
   if (game.mode === Mode.Rings && game.run === RunState.Go) {
@@ -495,9 +535,11 @@ function updateResults(mode: Mode, score: number, pb: boolean) {
     [Mode.Free]: 'Free', [Mode.Train]: 'Training',
     [Mode.Race]: 'Race', [Mode.Rings]: 'Rings',
   };
-  let html = `<div class="result-title">${names[mode]} ${pb ? '- NEW RECORD!' : 'Complete'}</div>`;
+  let html = `<div class="result-title">${names[mode]} complete</div>`;
   if (mode === Mode.Rings) html += `<div class="result-score">${score} rings</div>`;
   else html += `<div class="result-score">${game.fmtTime(score)}</div>`;
+  if (pb) html += '<div class="result-best">New best</div>';
+  resultsEl.classList.toggle('is-best', pb);
   if (game.vmax > 0) html += `<div class="result-detail">Top: ${(game.vmax * 3.6).toFixed(0)} km/h</div>`;
   if (game.rLap.length) {
     html += '<div class="result-laps">';
@@ -513,7 +555,7 @@ function updateResults(mode: Mode, score: number, pb: boolean) {
 function setupPanel() {
   document.getElementById('btn-start')!.addEventListener('click', () => {
     startFlying();
-    if (!previousPad) captureMouse();
+    captureMouse();
   });
 
   for (const mode of ['fpv', 'chase'] as const) {
@@ -562,7 +604,7 @@ function setupPanel() {
         const loaded = parseCourseFile(text);
         // a file opened becomes a new course of the library, titled as in the file (else by the file name)
         const title = loaded.name || file.name.replace(/\.txt$/i, '');
-        const entry = library.add(title, serializeCourse(loaded.gates, title, loaded.geo ?? null, loaded.p2p));
+        const entry = library.add(title, serializeCourse(loaded.gates, title, loaded.geo ?? null, loaded.p2p, loaded.extra));
         showCourse(`Opened “${entry.name}”: ${loaded.gates.length} gates${loaded.geo?.gps ? ', GPS course' : ''}.`);
       }).catch(error => {
         editor.message(error instanceof Error ? error.message : 'Could not read the course.');
@@ -602,22 +644,23 @@ function backToStart() {
 }
 
 /** a course of the library: its gates and location (an unreadable one opens empty) */
-function loadCourse(text: string): { gates: Gate[]; geo?: TrackGeo; p2p: boolean } {
-  try { return parseCourseFile(text); } catch { return { gates: [], p2p: false }; }
+function loadCourse(text: string): { gates: Gate[]; geo?: TrackGeo; p2p: boolean; extra: string[] } {
+  try { return parseCourseFile(text); } catch { return { gates: [], p2p: false, extra: [] }; }
 }
 
 /** the library's current course goes into the editor (after New, Duplicate, Delete, a file or a pick):
     a different course, so its own undo history starts empty */
-function showCourse(message: string) {
+function showCourse(message: string, keepView = false) {
   const loaded = loadCourse(library.current().text);
   undoStack.length = 0;
   editor.deselect(); // gate 5 here is not gate 5 there
   geo = loaded.geo ?? null;
+  courseExtra = loaded.extra;
   game.runAbort(time, true);
   game.setGates(loaded.gates, loaded.p2p);
   syncGateMeshes();
   mapPanel.update();
-  frameCourse();
+  if (!keepView) frameCourse();
   refreshCourseLibraryUi();
   editor.message(message);
 }
@@ -627,12 +670,44 @@ function refreshCourseLibraryUi() {
   const title = document.getElementById('course-title') as HTMLInputElement;
   const courses = library.list();
   const current = library.current();
-  select.replaceChildren(...courses.map(c => {
+  const children = new Map<string, CourseEntry[]>();
+  for (const c of courses) if (c.variantOf) {
+    const family = children.get(c.variantOf) ?? [];
+    family.push(c);
+    children.set(c.variantOf, family);
+  }
+  const optionFor = (c: CourseEntry) => {
     const gates = c.id === current.id ? game.gates.length : loadCourse(c.text).gates.length;
-    const option = new Option(`${c.name} (${gates === 1 ? '1 gate' : `${gates} gates`})`, c.id);
-    option.selected = c.id === current.id;
-    return option;
+    const label = children.has(c.id) ? 'Original' : gates === 1 ? '1 gate' : `${gates} gates`;
+    return new Option(`${c.name} (${label})`, c.id);
+  };
+  select.replaceChildren(...courses.filter(c => !c.variantOf).map(c => {
+    const family = children.get(c.id);
+    if (!family) return optionFor(c);
+    const group = document.createElement('optgroup');
+    group.label = c.name;
+    family.sort((a, b) => a.variantSet!.localeCompare(b.variantSet!) ||
+      VARIANT_LEVELS.indexOf(a.variantLevel!) - VARIANT_LEVELS.indexOf(b.variantLevel!));
+    group.append(optionFor(c), ...family.map(optionFor));
+    return group;
   }));
+  select.value = current.id;
+  const originalId = current.variantOf ?? current.id;
+  const family = children.get(originalId) ?? [];
+  viewedSet = current.variantSet ?? (family.some(c => c.variantSet === viewedSet) ? viewedSet : family.at(-1)?.variantSet);
+  const switches = document.getElementById('course-variants')!;
+  switches.hidden = !family.length;
+  for (const button of switches.querySelectorAll<HTMLButtonElement>('button')) {
+    const course = button.dataset.level === 'Original' ? courses.find(c => c.id === originalId)
+      : family.find(c => c.variantSet === viewedSet && c.variantLevel === button.dataset.level);
+    button.disabled = !course;
+    button.dataset.course = course?.id ?? '';
+    button.title = course?.name ?? 'This variant has been deleted';
+    button.setAttribute('aria-pressed', String(course?.id === current.id));
+  }
+  document.getElementById('variant-key')!.hidden = !current.variantOf;
+  document.getElementById('btn-create-variants')!.hidden = !!family.length || game.gates.length < 2;
+  document.getElementById('btn-more-variants')!.hidden = !!current.variantOf || !family.length || game.gates.length < 2;
   if (document.activeElement !== title) title.value = current.name;
   (document.getElementById('btn-course-delete') as HTMLButtonElement).disabled = courses.length < 2 && !game.gates.length;
 }
@@ -665,9 +740,34 @@ function setupCourseLibraryUi() {
     menu.querySelector('summary')!.focus();
   });
   select.addEventListener('change', () => {
+    editor.cancelPick();
     const picked = library.select(select.value);
     if (picked) showCourse('');
   });
+  for (const button of document.querySelectorAll<HTMLButtonElement>('#course-variants button')) {
+    button.addEventListener('click', () => {
+      const id = button.dataset.course;
+      if (!id || id === library.current().id) return;
+      editor.cancelPick();
+      if (library.select(id)) showCourse('', true);
+    });
+  }
+  function createVariants() {
+    editor.cancelPick();
+    try {
+      // Use the saved precision so reopening the same layout gives identical courses.
+      const source = parseCourseFile(currentCourseText());
+      const variants = generateVariants(source.gates, !game.routed, readGateBounds?.());
+      library.addVariants(variants, (gates, name) => serializeCourse(gates, name, geo, game.p2p, courseExtra));
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'QuotaExceededError')
+        return editor.message('The course library is full. Free some space before creating variants.');
+      return editor.message(error instanceof Error ? error.message : 'Could not create variants.');
+    }
+    showCourse('Created Easy, Normal and Ace. The original is unchanged.');
+  }
+  document.getElementById('btn-create-variants')!.addEventListener('click', createVariants);
+  document.getElementById('btn-more-variants')!.addEventListener('click', createVariants);
   title.addEventListener('change', () => {
     // titles are unique: show the one it got ("Field 2" if "Field" was taken)
     title.value = library.rename(title.value.trim() || library.current().name);
@@ -696,7 +796,7 @@ function setupCourseLibraryUi() {
 
 /** `before` is the gates before a change; the location goes with them, as it was before the change */
 function pushUndo(before: Gate[], geoBefore: TrackGeo | null = geo) {
-  undoStack.push({ gates: before, geo: geoBefore, p2p: game.p2p });
+  undoStack.push({ gates: before, geo: geoBefore, p2p: game.p2p, extra: courseExtra });
   if (undoStack.length > UNDO_DEPTH) undoStack.shift();
 }
 
@@ -849,11 +949,22 @@ function setRoute(p2p: boolean, message: string) {
   editor.message(message);
 }
 
+/** the course's add-on lines */
+function setExtra(lines: string[], message: string) {
+  pushUndo(cloneGates(game.gates));
+  courseExtra = [...lines];
+  game.runAbort(time, true);
+  game.setGates(game.gates);
+  syncGateMeshes();
+  editor.message(message);
+}
+
 function undoCourse() {
   const before = undoStack.pop();
   if (!before) return editor.message('Nothing to undo.');
   game.runAbort(time, true);
   geo = before.geo;
+  courseExtra = before.extra;
   game.setGates(before.gates, before.p2p);
   syncGateMeshes();
   mapPanel.update();
@@ -905,7 +1016,9 @@ function selectWorkspace(next: Workspace) {
   editor.showLines(!flying());
   setEditorView(!flying());
   updateGogglesScan();
-  // phones can fetch the courses only while Sync with phone is on screen
+  if (workspace === 'share') gogglesSync.open();
+  else if (previous === 'share') gogglesSync.close();
+  // phones can fetch the courses only while Sync is on screen
   if (workspace === 'share') void phoneShare.open();
   else if (previous === 'share') void phoneShare.close();
   // an add-on's workspace hears when it is the workspace, and when it is not any more
@@ -914,7 +1027,7 @@ function selectWorkspace(next: Workspace) {
   updateStage();
 }
 
-/** the drone flies everywhere but the editor, the Sync with phone overview and add-ons' workspaces */
+/** the drone flies everywhere but the editor, the Sync overview and add-ons' workspaces */
 function flying() {
   return flies(workspace);
 }
@@ -938,7 +1051,6 @@ function updateStage() {
   const hint = live ? 'Esc closes live view'
     : editorMode ? `${geo && !geo.gps && mapPanel.shown() ? 'Right-drag' : 'Drag'} to move around · Scroll to zoom · T top view · H back to the ${geo?.gps ? 'course' : 'Home Point'}`
     : overview || inAddon ? ''
-    : previousPad ? 'Left stick throttle and yaw · Right stick pitch and roll'
     : mouseLocked ? 'Mouse captured · Esc to release' : 'Click the viewport to fly with the mouse';
   setText(document.getElementById('stage-hint')!, hint);
   document.getElementById('placement-guide')!.hidden = !editorMode;
@@ -983,33 +1095,6 @@ function togglePause() {
   mouseX = mouseY = 0;
   pauseIndicator.hidden = !paused;
   updateRunAction();
-}
-
-function pollController() {
-  const pads = Array.from(navigator.getGamepads?.() ?? []);
-  const browserPad = pads.find(p => p?.connected && p.mapping === 'standard' && p.axes.length >= 4);
-  const pad = nativeController ?? browserPad;
-  const id = nativeController?.id ?? (browserPad ? `${browserPad.index}:${browserPad.id}` : undefined);
-  const notice = pad ? `Controller connected · ${pad.id}` : nativeControllerError ?? (pads.some(Boolean)
-    ? 'Open the desktop app for direct Steam Controller input or use a standard gamepad layout.'
-    : 'Press a button on your controller to connect.');
-  if (controllerStatus.textContent !== notice) controllerStatus.textContent = notice;
-  const buttons = nativeController?.buttons ?? browserPad?.buttons.map(button => button.pressed) ?? [];
-  const pressed = (index: number) => id === previousPad && buttons[index] && !previousButtons[index];
-  if (pad && document.hasFocus()) {
-    if (pressed(8) && desktop.displayOpen()) void desktop.closeDisplay();
-    if (flying()) {
-      if (pressed(0)) startFlying();
-      if (pressed(1)) backToStart();
-      if (pressed(3) && !desktop.displayOpen()) setCamera(cameraMode === 'fpv' ? 'chase' : 'fpv');
-      if (pressed(9)) togglePause();
-    }
-  }
-  const changedController = previousPad !== id;
-  previousPad = id;
-  if (changedController) updateStage();
-  previousButtons = buttons;
-  return document.hasFocus() ? pad : undefined;
 }
 
 // ---- input handlers ----
@@ -1146,24 +1231,21 @@ function captureMouse() {
   });
 }
 
-function makeTextSprite(text: string, size: number, color: string, badge = false): THREE.Sprite {
+function makeTextSprite(text: string, size: number, color: string): THREE.Sprite {
   const c = document.createElement('canvas');
   c.width = 128; c.height = 64;
-  const ctx = c.getContext('2d')!;
-  if (badge) {
-    ctx.fillStyle = '#1a1a18';
-    ctx.beginPath();
-    ctx.roundRect(25, 1, 78, 62, 12);
-    ctx.fill();
-  }
-  ctx.font = `600 ${size}px "Segoe UI", sans-serif`;
-  ctx.fillStyle = color;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(text, 64, 32);
   const tex = new THREE.CanvasTexture(c);
-  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true });
-  const s = new THREE.Sprite(mat);
+  drawWithFont(() => {
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, 128, 64);
+    ctx.font = `600 ${size}px ${token('display')}`;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 64, 32);
+    tex.needsUpdate = true;
+  });
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true }));
   s.scale.set(4, 2, 1);
   return s;
 }

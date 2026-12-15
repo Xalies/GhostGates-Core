@@ -20,6 +20,9 @@ $deps = if ($env:GHOSTGATES_DEPS) { $env:GHOSTGATES_DEPS } elseif (Test-Path "$h
 $libs = "$deps\g3libs"
 New-Item -ItemType Directory -Force "$here\out" | Out-Null
 if (-not $CaptureOnly) {
+    $picture = "$here\wallpapers\ghostgates-avata-2.jpg"
+    & "$here\tools\check_wallpaper.ps1" -Path $picture
+    Copy-Item -LiteralPath $picture -Destination "$here\out\ghostgates-avata-2.jpg" -ErrorAction Stop
     foreach ($b in 'ghostgates_probe', 'ghostgates') {
         $extra = if ($b -eq 'ghostgates') { "$here\src\ghostgates_core.c" } else { @() }
         & $cc -O2 -Wall -std=c11 -D_GNU_SOURCE -o "$here\out\$b" "$here\src\$b.c" $extra `

@@ -1,18 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- One top bar, then the map or live view over the whole screen. Everything else is in the menu, a panel that
-     slides over the map (menu_panel lists the pages; one page at a time replaces it). -->
+     slides over the map (menu_panel lists the pages; one page at a time replaces it). This is the phone on its side;
+     held upright, MainActivity.arrange moves the status text and the buttons to bottom_bar, under the thumb. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg_dark"
+    android:background="@color/gg_ground"
     android:orientation="vertical">
 
     <LinearLayout
         android:id="@+id/top_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/bg_surface"
+        android:background="@color/gg_panel"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingEnd="8dp">
@@ -46,6 +47,13 @@
                 android:text="@string/live_view" />
         </com.google.android.material.button.MaterialButtonToggleGroup>
 
+        <Space
+            android:id="@+id/bar_gap"
+            android:layout_width="0dp"
+            android:layout_height="1dp"
+            android:layout_weight="1"
+            android:visibility="gone" />
+
         <com.google.android.material.chip.Chip
             android:id="@+id/conn_chip"
             android:layout_width="wrap_content"
@@ -53,10 +61,12 @@
             android:layout_marginStart="12dp"
             android:clickable="false"
             android:text="@string/not_connected"
-            android:textColor="@color/text_primary"
-            app:chipBackgroundColor="@color/bg_card"
+            android:textColor="@color/gg_ink"
+            app:chipBackgroundColor="@color/gg_raised"
             app:chipMinHeight="30dp"
-            app:chipStrokeWidth="0dp" />
+            app:chipStrokeColor="@color/gg_line"
+            app:shapeAppearance="@style/GgCut"
+            app:chipStrokeWidth="1.5dp" />
 
         <TextView
             android:id="@+id/status_text"
@@ -68,32 +78,8 @@
             android:ellipsize="end"
             android:maxLines="2"
             android:text="@string/connect_instruction"
-            android:textColor="@color/text_secondary"
+            android:textColor="@color/gg_muted"
             android:textSize="13sp" />
-
-        <LinearLayout
-            android:id="@+id/run_controls"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:visibility="gone">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btn_run_start"
-                style="@style/Widget.GhostGates.Button.Primary"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:enabled="false"
-                android:text="@string/start_run" />
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btn_run_abort"
-                style="@style/Widget.GhostGates.Button.Command"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp"
-                android:enabled="false"
-                android:text="@string/abort_run" />
-        </LinearLayout>
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_courses"
@@ -137,8 +123,8 @@
             android:layout_height="wrap_content"
             android:indeterminate="true"
             android:visibility="gone"
-            app:indicatorColor="@color/hold_amber"
-            app:trackColor="@color/bg_card"
+            app:indicatorColor="@color/gg_accent"
+            app:trackColor="@color/gg_raised"
             app:trackThickness="3dp" />
 
         <!-- AR is starting, on or stopping: for the pilot the goggles only beep and go blank (showCard) -->
@@ -157,16 +143,17 @@
                 android:id="@+id/card_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="@color/text_primary"
-                android:textSize="22sp"
-                android:textStyle="bold" />
+                android:textColor="@color/gg_ink"
+                android:fontFamily="@font/gg_display"
+                android:textAllCaps="true"
+                android:textSize="19sp" />
 
             <TextView
                 android:id="@+id/card_note"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:textColor="@color/text_secondary"
+                android:textColor="@color/gg_muted"
                 android:textSize="16sp" />
         </LinearLayout>
 
@@ -182,7 +169,7 @@
             android:id="@+id/tools_panel"
             android:layout_width="360dp"
             android:layout_height="match_parent"
-            android:background="@color/bg_surface"
+            android:background="@drawable/gg_panel"
             android:clickable="true"
             android:elevation="8dp"
             android:focusable="false"
@@ -207,9 +194,10 @@
                     android:layout_marginStart="4dp"
                     android:layout_weight="1"
                     android:accessibilityHeading="true"
-                    android:textColor="@color/text_primary"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
+                    android:textColor="@color/gg_ink"
+                    android:fontFamily="@font/gg_display"
+                    android:textAllCaps="true"
+                    android:textSize="17sp" />
 
                 <ImageButton
                     android:id="@+id/btn_panel_close"
@@ -240,10 +228,6 @@
                         android:visibility="gone">
 
                         <include
-                            android:id="@+id/menu_mode"
-                            layout="@layout/menu_row" />
-
-                        <include
                             android:id="@+id/menu_courses"
                             layout="@layout/menu_row" />
 
@@ -256,138 +240,13 @@
                             layout="@layout/menu_row" />
 
                         <include
+                            android:id="@+id/menu_updates"
+                            android:visibility="gone"
+                            layout="@layout/menu_row" />
+
+                        <include
                             android:id="@+id/menu_logs"
                             layout="@layout/menu_row" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/setup_panel"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <com.google.android.material.chip.ChipGroup
-                            android:id="@+id/mode_group"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            app:checkedChip="@id/mode_free"
-                            app:chipSpacingHorizontal="6dp"
-                            app:chipSpacingVertical="0dp"
-                            app:selectionRequired="true"
-                            app:singleSelection="true">
-
-                            <com.google.android.material.chip.Chip
-                                android:id="@+id/mode_free"
-                                style="@style/Widget.GhostGates.Chip.Mode"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:checkable="true"
-                                android:text="@string/mode_free" />
-                            <com.google.android.material.chip.Chip
-                                android:id="@+id/mode_train"
-                                style="@style/Widget.GhostGates.Chip.Mode"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:checkable="true"
-                                android:text="@string/mode_train" />
-                            <com.google.android.material.chip.Chip
-                                android:id="@+id/mode_race"
-                                style="@style/Widget.GhostGates.Chip.Mode"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:checkable="true"
-                                android:text="@string/mode_race" />
-                            <com.google.android.material.chip.Chip
-                                android:id="@+id/mode_rings"
-                                style="@style/Widget.GhostGates.Chip.Mode"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:checkable="true"
-                                android:text="@string/mode_rings" />
-                        </com.google.android.material.chip.ChipGroup>
-
-                        <!-- an add-on mode's own list (shapes, levels...), filled by the app -->
-                        <com.google.android.material.chip.ChipGroup
-                            android:id="@+id/opt_group"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:visibility="gone"
-                            app:chipSpacingHorizontal="6dp"
-                            app:chipSpacingVertical="0dp"
-                            app:selectionRequired="true"
-                            app:singleSelection="true" />
-
-                        <LinearLayout
-                            android:id="@+id/race_opts"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:visibility="gone">
-
-                            <TextView
-                                style="@style/TextAppearance.GhostGates.Section"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="12dp"
-                                android:labelFor="@id/laps_group"
-                                android:text="@string/section_laps" />
-
-                            <com.google.android.material.button.MaterialButtonToggleGroup
-                                android:id="@+id/laps_group"
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                app:checkedButton="@id/laps_3"
-                                app:selectionRequired="true"
-                                app:singleSelection="true">
-
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/laps_1"
-                                    style="@style/Widget.GhostGates.Button.Command"
-                                    android:layout_width="0dp"
-                                    android:layout_height="48dp"
-                                    android:layout_weight="1"
-                                    android:text="1" />
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/laps_3"
-                                    style="@style/Widget.GhostGates.Button.Command"
-                                    android:layout_width="0dp"
-                                    android:layout_height="48dp"
-                                    android:layout_weight="1"
-                                    android:text="3" />
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/laps_5"
-                                    style="@style/Widget.GhostGates.Button.Command"
-                                    android:layout_width="0dp"
-                                    android:layout_height="48dp"
-                                    android:layout_weight="1"
-                                    android:text="5" />
-                                <com.google.android.material.button.MaterialButton
-                                    android:id="@+id/laps_10"
-                                    style="@style/Widget.GhostGates.Button.Command"
-                                    android:layout_width="0dp"
-                                    android:layout_height="48dp"
-                                    android:layout_weight="1"
-                                    android:text="10" />
-                            </com.google.android.material.button.MaterialButtonToggleGroup>
-                        </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/mode_desc"
-                            style="@style/TextAppearance.GhostGates.Body"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp" />
-
-                        <TextView
-                            android:id="@+id/run_hint"
-                            style="@style/TextAppearance.GhostGates.Body"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp" />
-
                     </LinearLayout>
 
                     <LinearLayout
@@ -465,7 +324,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
                             android:text="@string/track_hint"
-                            android:textColor="@color/text_muted"
+                            android:textColor="@color/gg_muted"
                             android:textSize="12sp" />
                     </LinearLayout>
 
@@ -526,7 +385,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:text="@string/best_empty"
-                            android:textColor="@color/hold_amber"
+                            android:textColor="@color/gg_best"
                             android:textSize="19sp" />
 
                         <LinearLayout
@@ -558,4 +417,21 @@
             </ScrollView>
         </LinearLayout>
     </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/gg_panel"
+        android:orientation="vertical"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/bottom_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal" />
+    </LinearLayout>
 </LinearLayout>

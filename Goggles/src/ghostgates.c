@@ -11,7 +11,7 @@
  *   ghostgates cmd refresh                              bring the laid-out course up to date with the library's (after a send)
  *   ghostgates cmd race                                 reset the lap (keeps the best)
  *   ghostgates cmd mode <name> [laps, or a choice from the mode's list]   pick a mode (see ghostgates_core.c)
- *   ghostgates cmd start | abort                        start (countdown) or stop a run; the RC double tap also starts
+ *   ghostgates cmd start | abort                        start (countdown) or stop a run; RC dial or goggles 5D also starts
  *   ghostgates cmd resetbest                            forget the best lap and every record
  *
  * Telemetry arrives from ghostgateshook.so (inside dji_glasses) on the abstract socket "\0ghostgates":
@@ -22,13 +22,12 @@
  *         at 50 Hz, 1 to 255 round and round. The gimbal's has its own ms clock (uint32 at +12)
  *   06/05 FPV Remote 3 buttons: byte 12 bit 7 while start/stop is held (logged only, never a trigger)
  *   01/02 RC Motion 3 state (100 Hz): byte 12 bit 0 while shutter/record is held
- *         A double tap of that button drops a gate where the drone is in free mode, or starts the run in the
- *         others (read from what dji_glasses receives; the RC-to-drone path is untouched)
+ *         In the full version, press it while holding the dial to toggle passthrough.
  *
  * Threads: one receives the drone's messages (so each has its true arrival time), one writes files, one to three
  * draw (tune_threads measures which is quickest); the main one does the rest. Safety: none touches DJI's.
  *
- * Every run records its telemetry to flights/<date>-<time>.g3r (metres from the first fix, never
+ * Runs record telemetry to flights/<date>-<time>.g3r (metres from the first fix, never
  * coordinates), so tools/ghostgates_replay can play the flight back on the PC. A status file (status.txt,
  * twice a second) feeds the spotter map in G3Link on the Thor.
  * Env: GHOSTGATES_BENCH=1 (indoors: made-up origin, bench_course.txt), GHOSTGATES_AUTODROP=<m>, GHOSTGATES_POSFILTER=0,
@@ -44,6 +43,7 @@
 #include <pthread.h>
 #include <sys/ioctl.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -58,6 +58,8 @@
 
 #include "g3hal.h"  /* copy of g3view/src/g3hal.h */
 #include "ghostgates_core.h"
+#include "flight_storage.h"
+#include "log_limits.h"
 
 /* add-ons (src/addons/goggles.c, the full version) hear about the RC's buttons; empty without them (end of this file) */
 static void addon_dial(double t, int down);  /* the RC's dial pressed (1) or let go */
@@ -91,6 +93,8 @@ static double now_s(void) {
 #define NKEYDEV 3
 #define KD_DIAL 2
 #define DIAL_PRESS 0x14d
+#define DIAL_TURN_LEFT 0x14f
+#define DIAL_TURN_RIGHT 0x150
 static const char *const KEYDEV[NKEYDEV] = {"gpio_keys", "omc_keys", "wheel_keys"};
 static int g_kfd[NKEYDEV] = {-1, -1, -1}, g_kgrab, g_dgrab;
 static double g_kscan_t = -10;
@@ -158,8 +162,10 @@ static void keys_poll(double t) {
             }
             for (int k = 0; k < (int)(n / sizeof(ev[0])); k++) {
                 if (ev[k].type != EV_KEY || ev[k].value == 2) continue; /* 2 = auto-repeat */
-                if (i == KD_DIAL) { 
+                if (i == KD_DIAL) {
                     if (ev[k].code == DIAL_PRESS) addon_dial(t, ev[k].value), core_key(t, K_DIAL, ev[k].value);
+                    else if (ev[k].value == 1 && (ev[k].code == DIAL_TURN_LEFT || ev[k].code == DIAL_TURN_RIGHT))
+                        core_key(t, ev[k].code == DIAL_TURN_LEFT ? K_DIAL_LEFT : K_DIAL_RIGHT, 1);
                     continue;
                 }
                 int key = ev[k].code == KEY_BACK ? K_BACK : ev[k].code == KEY_ENTER ? K_ENTER : ev[k].code == KEY_UP ? K_UP
@@ -304,12 +310,15 @@ typedef struct job { struct job *next; char *path; size_t n; char data[]; } job_
 static job_t *g_job, **g_job_end = &g_job;
 static pthread_mutex_t g_job_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_job_cv = PTHREAD_COND_INITIALIZER;
-static int g_job_stop, g_rec_fd = -1;
+static int g_job_stop;
+static gg_flight_writer g_flight;
+static atomic_int g_rec_stopped;
 static pthread_t g_job_th;
 static void job_add(const char *path, const char *data, size_t n) {
     job_t *j = malloc(sizeof(*j) + n);
     if (!j) return;
     j->next = 0, j->path = path ? strdup(path) : 0, j->n = n;
+    if (path && !j->path) { free(j); return; }
     memcpy(j->data, data, n);
     pthread_mutex_lock(&g_job_mu);
     *g_job_end = j, g_job_end = &j->next;
@@ -318,30 +327,37 @@ static void job_add(const char *path, const char *data, size_t n) {
 }
 static void *job_thread(void *arg) {
     (void)arg;
+    double next_trim = 0;
     for (;;) {
+        double now = now_s();
+        if (now >= next_trim) {
+            gg_limit_logs(G3DIR);
+            next_trim = now + 15;
+        }
         pthread_mutex_lock(&g_job_mu);
         while (!g_job && !g_job_stop) pthread_cond_wait(&g_job_cv, &g_job_mu);
         job_t *j = g_job;
         if (j && !(g_job = j->next)) g_job_end = &g_job;
         pthread_mutex_unlock(&g_job_mu);
-        if (!j) return 0; /* told to stop, and nothing left */
+        if (!j) { gg_limit_logs(G3DIR); return 0; } /* told to stop, and nothing left */
         if (j->path) {
             char tmp[320];
             snprintf(tmp, sizeof(tmp), "%s.tmp", j->path);
             FILE *f = fopen(tmp, "w");
             if (f) { fwrite(j->data, 1, j->n, f), fclose(f), rename(tmp, j->path); }
-        } else {
-            for (size_t k = 0; g_rec_fd >= 0 && k < j->n;) {
-                ssize_t w = write(g_rec_fd, j->data + k, j->n - k);
-                if (w <= 0 && errno != EINTR) break;
-                if (w > 0) k += (size_t)w;
-            }
+        } else if (!atomic_load(&g_rec_stopped) && gg_flight_write(&g_flight, j->data, j->n)) {
+            atomic_store(&g_rec_stopped, 1);
+            fprintf(stderr, "ghostgates: stopped recording this session: %s\n", strerror(errno));
         }
         free(j->path), free(j);
     }
 }
 static void write_later(const char *path, const char *data, size_t n) { job_add(path, data, n); }
-static int rec_write(void *c, const char *data, int n) { (void)c; if (n > 0) job_add(0, data, (size_t)n); return n; }
+static int rec_write(void *c, const char *data, int n) {
+    (void)c;
+    if (n > 0 && !atomic_load(&g_rec_stopped)) job_add(0, data, (size_t)n);
+    return n;
+}
 
 /* ---- how many threads draw: 1, 2 or 3, whichever is quickest here. Tried in turn, frame by frame, at the start and
    every minute, as how busy the goggles are changes. GHOSTGATES_THREADS=<n> fixes it. */
@@ -513,7 +529,6 @@ int main(int argc, char **argv) {
     double delay = (argc > 3 && argv[3][0] ? atof(argv[3]) : sync_load()) / 1000.0;
     g_testpat = getenv("GHOSTGATES_TEST") && atoi(getenv("GHOSTGATES_TEST")) > 0;
     int bench = getenv("GHOSTGATES_BENCH") && atoi(getenv("GHOSTGATES_BENCH")) > 0;
-    /* the app says which controller the pilot picked; only the RC Motion 3 has a trigger (its shutter) */
     int posfilter = !(getenv("GHOSTGATES_POSFILTER") && !atoi(getenv("GHOSTGATES_POSFILTER")));
     const char *course = getenv("GHOSTGATES_COURSE") ? getenv("GHOSTGATES_COURSE")
                        : bench ? G3DIR "/bench_course.txt" : G3DIR "/course.txt";
@@ -522,12 +537,6 @@ int main(int argc, char **argv) {
     core_sync_save = sync_save;
     core_write = write_later;
     core_courses = courses;
-    {
-        static char nm[CORE_MAXCOURSES][CORE_COURSE_NAME], pt[CORE_MAXCOURSES][CORE_COURSE_PATH];
-        int k = courses(nm, pt, CORE_MAXCOURSES);
-        printf("ghostgates: %d course%s in %s (picked in the goggles menu)\n", k, k == 1 ? "" : "s", COURSES_DIR);
-        for (int i = 0; i < k; i++) printf("ghostgates: course \"%s\" (%s)\n", nm[i], pt[i]);
-    }
     pip(0);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -544,14 +553,15 @@ int main(int argc, char **argv) {
     time_t wall = time(0);
     struct tm lt;
     localtime_r(&wall, &lt);
-    snprintf(rp, sizeof(rp), G3DIR "/flights/%04d%02d%02d-%02d%02d%02d%s.g3r", lt.tm_year + 1900, lt.tm_mon + 1,
+    snprintf(rp, sizeof(rp), "%04d%02d%02d-%02d%02d%02d%s.g3r", lt.tm_year + 1900, lt.tm_mon + 1,
              lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec, bench ? "-bench" : "");
-    g_rec_fd = open(rp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    g_rec = g_rec_fd >= 0 ? funopen(0, 0, rec_write, 0, 0) : 0;
+    g_rec = gg_flight_open(&g_flight, G3DIR "/flights", rp) == 0 ? funopen(0, 0, rec_write, 0, 0) : 0;
+    if (!g_rec) fprintf(stderr, "ghostgates: recording unavailable: %s\n", strerror(errno));
     if (g_rec) setvbuf(g_rec, 0, _IOFBF, 32768);
     int jobs_on = !pthread_create(&g_job_th, 0, job_thread, 0);
     if (!jobs_on) { printf("FAIL file thread\n"); return 1; }
-    if (g_rec) fprintf(g_rec, "# ghostgates flight v1 f %.0f delay %.0f bench %d posfilter %d\n", f, delay * 1000, bench, posfilter);
+    if (g_rec) fprintf(g_rec, "# ghostgates flight v1 f %.0f delay %.0f bench %d posfilter %d arena diameter\n",
+                       f, delay * 1000, bench, posfilter);
     g_status_path = G3DIR "/status.txt";
     g_results_path = bench ? G3DIR "/results-bench.txt" : G3DIR "/results.txt";
     static char session[24];
@@ -559,7 +569,6 @@ int main(int argc, char **argv) {
              lt.tm_hour, lt.tm_min, lt.tm_sec);
     g_session = session;
     core_init(course, bench, posfilter, f, delay);
-    core_cmd(now_s(), "refresh"); /* the course laid out last may have been edited and sent again since */
 
     duss_hal_obj_handle_t dev = 0;
     duss_disp_instance_handle_t *inst = 0;
@@ -669,7 +678,7 @@ int main(int argc, char **argv) {
     pthread_cond_signal(&g_job_cv);
     pthread_mutex_unlock(&g_job_mu);
     pthread_join(g_job_th, 0); /* the recording's last lines */
-    if (g_rec_fd >= 0) close(g_rec_fd);
+    gg_flight_close(&g_flight);
     remove(G3DIR "/status.txt");
     pip(0);
     printf("ghostgates: released plane 6, done\n");

@@ -6,13 +6,22 @@
 // deleted one leaves its title and time; on both sides the newest wins. What a sync overwrites or deletes is
 // kept for undoSync. The phone's half is CourseLibrary.java.
 
+import { VARIANT_LEVELS, type VariantLevel } from './core/race-variants';
+import type { Gate } from './core/types';
+
 const LIBRARY_KEY = 'ghostgates.courses';
 // before the library, the app kept one course and its title here (read once, to carry them over)
 const OLD_COURSE_KEY = 'ghostgates.course';
 const OLD_NAME_KEY = 'ghostgates.trackName';
 
 /** `changed`: ms since 1970; 0 for one that never had gates */
-export interface CourseEntry { id: string; name: string; text: string; changed: number }
+export interface CourseEntry {
+  id: string; name: string; text: string; changed: number;
+  /** Local library links. syncText includes the current set ID and level for the goggles menu. */
+  variantOf?: string;
+  variantLevel?: VariantLevel;
+  variantSet?: string;
+}
 export interface DeletedCourse { name: string; at: number }
 interface Stored {
   courses: CourseEntry[];
@@ -37,6 +46,24 @@ const cleanTitle = (name: string) => name.replace(/[\r\n]/g, ' ').trim().slice(0
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const hasGates = (text: string) => text.split('\n').some(line => line.split('#', 1)[0].trim());
 
+// The goggles clip titles on the right. Keep the level and set number visible, and fit both the
+// phone's 40 UTF-16 code units and the goggles' CORE_COURSE_NAME (48 bytes including the terminator).
+function variantTitle(base: string, level: VariantLevel, set: number) {
+  let name = level + (set === 1 ? '' : ` ${set}`) + ' - ';
+  const utf8 = new TextEncoder();
+  for (const ch of base) {
+    if (name.length + ch.length > MAX_TITLE || utf8.encode(name + ch).length >= 48) break;
+    name += ch;
+  }
+  return name.trimEnd();
+}
+
+function detach(c: CourseEntry) {
+  delete c.variantOf;
+  delete c.variantLevel;
+  delete c.variantSet;
+}
+
 export function createCourseLibrary() {
   let data = load();
   let lastKept = 0;
@@ -46,8 +73,13 @@ export function createCourseLibrary() {
       const parsed = JSON.parse(localStorage.getItem(LIBRARY_KEY) ?? 'null') as Partial<Stored> | null;
       if (parsed && Array.isArray(parsed.courses) && parsed.courses.length) {
         const courses = parsed.courses.filter(c => c && typeof c.id === 'string' && typeof c.text === 'string')
-          .map(c => ({ id: c.id, name: cleanTitle(String(c.name ?? '')) || 'My track', text: c.text,
-            changed: Number.isFinite(c.changed) ? c.changed : hasGates(c.text) ? UNTIMED : 0 }));
+          .map<CourseEntry>(c => ({ id: c.id, name: cleanTitle(String(c.name ?? '')) || 'My track', text: c.text,
+            changed: Number.isFinite(c.changed) ? c.changed : hasGates(c.text) ? UNTIMED : 0,
+            ...(typeof c.variantOf === 'string' && c.variantOf && typeof c.variantSet === 'string' && c.variantSet &&
+              c.variantLevel && VARIANT_LEVELS.includes(c.variantLevel)
+              ? { variantOf: c.variantOf, variantLevel: c.variantLevel, variantSet: c.variantSet } : {}) }));
+        const originals = new Set(courses.filter(c => !c.variantOf).map(c => c.id));
+        for (const c of courses) if (c.variantOf && !originals.has(c.variantOf)) detach(c);
         const deleted = (Array.isArray(parsed.deleted) ? parsed.deleted : []).filter(d => d && d.name && Number.isFinite(d.at));
         const replaced = (Array.isArray(parsed.replaced) ? parsed.replaced : []).filter(Array.isArray);
         if (courses.length) {
@@ -66,7 +98,10 @@ export function createCourseLibrary() {
     return { courses: [first], current: first.id, deleted: [], replaced: [] };
   }
 
-  function save() { localStorage.setItem(LIBRARY_KEY, JSON.stringify(data)); }
+  function save(next = data) {
+    localStorage.setItem(LIBRARY_KEY, JSON.stringify(next));
+    data = next;
+  }
 
   /** a title no other course has (ignoring case): "Field", "Field 2", ... */
   function uniqueTitle(want: string, except?: string): string {
@@ -92,6 +127,7 @@ export function createCourseLibrary() {
   function remove(gone: CourseEntry, at: number) {
     markDeleted(gone.name, at);
     data.courses = data.courses.filter(c => c.id !== gone.id);
+    for (const c of data.courses) if (c.variantOf === gone.id) detach(c);
     // the library always keeps one (an empty one if this was the last)
     if (!data.courses.length) data.courses.push({ id: newId(), name: 'My track', text: '', changed: 0 });
     if (data.current === gone.id) data.current = list()[0].id;
@@ -104,6 +140,19 @@ export function createCourseLibrary() {
   return {
     list,
     current,
+    /** The latest set shares one Race menu entry with its original. All titles and gate files
+     * remain independent. Derive this at sync time so old libraries, renames and deletions work
+     * without rewriting the pilot's saved courses or advancing their edit timestamps. */
+    syncText(c: CourseEntry, text = c.text): string {
+      const parent = c.variantOf ?? c.id;
+      const latest = data.courses.filter(v => v.variantOf === parent).at(-1)?.variantSet;
+      if (latest && /^[a-z0-9-]{1,32}$/.test(latest) && (!c.variantOf || c.variantSet === latest)) {
+        const level = c.variantLevel ? VARIANT_LEVELS.indexOf(c.variantLevel) + 1 : 0;
+        return `# race: ${level} ${latest}\n${text}`;
+      }
+      // An older set or a hand-named course must not be mistaken for a 0.3.31 variant.
+      return /^(Easy|Normal|Ace)( \d+)? - /.test(c.name) ? `# race: solo\n${text}` : text;
+    },
     /** the current course's track file changed (the editor saves on every change) */
     setText(text: string) {
       const c = current();
@@ -137,6 +186,28 @@ export function createCourseLibrary() {
       data.current = c.id;
       save();
       return c;
+    },
+    /** Create one complete set. A failed format or storage write leaves the selection and courses alone. */
+    addVariants(variants: readonly { level: VariantLevel; gates: Gate[] }[],
+      format: (gates: Gate[], name: string) => string): CourseEntry[] {
+      const source = current();
+      if (source.variantOf) throw new Error('Select the original course to create variants.');
+      if (variants.length !== VARIANT_LEVELS.length || !VARIANT_LEVELS.every(level => variants.some(v => v.level === level)))
+        throw new Error('Expected one Easy, Normal and Ace course.');
+      // Reserve one number for the entire set, avoiding edits and recent deletions on either side of sync.
+      const variantSet = newId();
+      for (let set = 1; ; set++) {
+        const names = variants.map(v => variantTitle(source.name, v.level, set));
+        if (names.some(name => titled(name) || deletedAt(name))) continue;
+        const added = variants.map(({ level, gates }, i) => {
+          const name = names[i], text = format(gates, name);
+          if (!hasGates(text)) throw new Error(`No gates in the ${level} course.`);
+          return { id: newId(), name, text, changed: Date.now(), variantOf: source.id, variantLevel: level, variantSet };
+        });
+        const normal = added.find(c => c.variantLevel === 'Normal')!;
+        save({ ...data, courses: [...data.courses, ...added], current: normal.id });
+        return added;
+      }
     },
     /** delete the current course */
     removeCurrent(): CourseEntry {

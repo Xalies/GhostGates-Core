@@ -287,12 +287,11 @@ public class LiveView extends FrameLayout implements SurfaceHolder.Callback {
             int w = getWidth(), h = getHeight();
             float dp = getResources().getDisplayMetrics().density;
             if (showing) {
-                p.setTypeface(Typeface.DEFAULT_BOLD);
-                p.setTextSize(12 * dp);
+                p.setTypeface(SpotterView.display(getContext()));
+                p.setTextSize(11 * dp);
                 String caption = fps > 0 ? String.format(Locale.US, "Live · %.0f fps · decode %.0f ms", fps, decMs) : "Live";
                 float left = surface.getLeft() + 12 * dp, top = surface.getTop() + 12 * dp;
-                p.setColor(0xBF10100F);
-                c.drawRoundRect(left, top, left + p.measureText(caption) + 16 * dp, top + 24 * dp, 5 * dp, 5 * dp, p);
+                SpotterView.panel(c, p, left, top, left + p.measureText(caption) + 16 * dp, top + 24 * dp, 7 * dp, SpotterView.OUTLINE, dp);
                 p.setColor(Color.WHITE);
                 c.drawText(caption, left + 8 * dp, top + 16 * dp, p);
                 return;
@@ -302,7 +301,7 @@ public class LiveView extends FrameLayout implements SurfaceHolder.Callback {
             String message = note;
             p.setTypeface(Typeface.DEFAULT);
             p.setTextSize(14 * dp);
-            p.setColor(0xFFD0CEC7);
+            p.setColor(SpotterView.MUTED);
             StaticLayout body = StaticLayout.Builder.obtain(message, 0, message.length(), p, width)
                     .setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(3)
                     .setEllipsize(TextUtils.TruncateAt.END).build();
@@ -311,10 +310,10 @@ public class LiveView extends FrameLayout implements SurfaceHolder.Callback {
             c.translate((w - width) / 2f, top + 36 * dp);
             body.draw(c);
             c.restore();
-            p.setTypeface(Typeface.DEFAULT_BOLD);
-            p.setTextSize(21 * dp);
+            p.setTypeface(SpotterView.display(getContext()));
+            p.setTextSize(19 * dp);
             p.setColor(Color.WHITE);
-            String title = getResources().getString(R.string.live_view);
+            String title = getResources().getString(R.string.live_view).toUpperCase(Locale.ROOT);
             c.drawText(title, (w - p.measureText(title)) / 2, top + 22 * dp, p);
         }
     }

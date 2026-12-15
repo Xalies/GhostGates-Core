@@ -14,7 +14,7 @@ the same license. A course made in the full version flies in Core too (a point-t
 It comes as three parts that work together:
 
 - **Goggles**: the AR overlay itself, a small program that runs on the goggles.
-- **Android app**: roots the goggles over USB, starts and stops the AR, picks the mode, shows
+- **Android app**: roots the goggles over USB, starts and stops AR, shows
   the drone and course live on a map, and places courses.
 - **PC app (Windows)**: a course editor on real satellite maps, a 3D test-fly mode, and a practice
   stream from the PC straight into the goggles.
@@ -30,18 +30,25 @@ Built on the original [**hambats/g3ar**](https://github.com/hambats/g3ar) projec
 
 1. **Install:** from the latest [release](../../releases/latest), install the APK on your
    phone and run the PC installer, or use the portable exe.
-2. **Make courses on the PC:** choose **New course** in the **⋯** menu, name it and place your gates. Make as many as
-   you like.
-3. **Get them on the phone:** open **Sync with phone** in the PC app. With both on the same Wi-Fi, tap **Courses**, then
+2. **Make courses on the PC** using **New course** in the **⋯** menu. Name the course and place your gates.
+   After placing at least two gates, you can use **Create variants** to make Easy, Normal and Ace copies.
+3. **Get them on the phone** (not needed with a laptop, see below): open **Sync** in the PC app. With both on the same Wi-Fi, tap **Courses**, then
    **Sync with PC** in the phone app. The PC only answers while that screen is open.
 4. **Start AR:** plug the goggles into the phone (OTG adaptor) and tap **Start AR**. The button says
    **Please wait…** for about 30 seconds while the goggles beep 10 times and get ready. When it says **Stop AR**, AR is up
-   and you can unplug the phone.
-5. **Pick a course:** double-press the goggles' **back** button, choose your course under **COURSE** with 5D left/right,
+   and you can unplug the phone. The app sends the Avata 2 wallpaper with GhostGates.
+   It appears on the disconnected screen during AR. Quitting AR brings back the stock background.
+   **With a laptop instead of the phone:** plug the goggles into it, open **Sync** in the PC app and press **Start AR**. When it
+   says **AR is on**, unplug the goggles. The laptop needs Google's
+   [Platform Tools](https://developer.android.com/tools/releases/platform-tools) (adb).
+5. **Pick a course.** AR opens with flight instruments only. Double-press the goggles' **back** button, choose your course under **COURSE** with 5D left/right,
    and press 5D to lay it out. A GPS course goes to its places on the map. Any other is laid out from where the drone
-   stands, so put it on the Home Point first, facing north. Your first GPS course is laid out by itself, and Training
-   and Race lay out the course shown there when no gates are out.
-6. **Fly:** choose a mode in the same menu and go.
+   stands, so put it on the Home Point first, facing north.
+6. **Choose a mode on the goggles.** Choosing Free Fly, Training or Race can also resume your last course.
+   Training and Race use the course shown in the menu if no gates are out. Other modes can start without a course.
+   In Race, set **Course**, **Laps** and **Difficulty** before pressing 5D to confirm. Use **Original** to
+   fly the course as drawn. **Easy**, **Normal** and **Ace** use your Windows variants if available.
+   The goggles can also generate them from two or more gates.
 7. **Finish:** choose **QUIT AR** in the goggles menu.
 
 For your first flights, go high and slow in an open field, with a spotter.
@@ -58,7 +65,7 @@ height, speed and where the camera points.
 |---|---|
 | **Goggles** | DJI Goggles 3. Rooting verified on firmware 01.00.1300 and 01.00.1600. |
 | **Drone** | Developed and flown with the **Avata 2**. Other drones that pair with the Goggles 3 should work, but are untested. |
-| **Controller** | No controller buttons are used: the AR/menu is worked from the goggles menu or the phone. |
+| **Controller** | Use the goggles’ 5D button or the RC Motion 3 dial to start a selected run. The FPV Remote Controller 3 keeps its DJI assignments. |
 
 
 ---
@@ -89,9 +96,9 @@ height, speed and where the camera points.
 - **Ghost:** a purple dot flies your best lap alongside you.
 - **HUD:** lap time and best, next gate and its distance, an arrow to the next gate when it's off
   screen, speed, and height (red over 180 ft). Chirps for each gate, lap and best lap.
-- **Goggles menu:** double-press the goggles' back button for GhostGates' own menu: pick a mode, race
-  laps or a shape, start or stop a run, drop a gate, or quit the AR, all with the 5D button, no phone needed. DJI's
-  menu stays shut while it's open. **Video sync** there lines the gates up with the video: if a gate swings along
+- **Goggles menu:** double-press Back, use 5D to choose the mode and settings, then press 5D again or tap the RC Motion 3 dial
+  with the menu closed to start a run. Free Fly starts immediately. Reopen the menu to stop a run, drop a gate in Free Fly,
+  or quit AR. DJI's menu stays shut while it's open. **Video sync** there lines the gates up with the video. If a gate swings along
   when you turn, adjust it until it keeps still.
 - **Passthrough:** press the RC Motion 3's dial twice, or tap the goggles twice, as for DJI's own: the goggles' camera
   fills the screen and the drone's video goes small. The same again goes back. (DJI's own passthrough can't run while
@@ -101,7 +108,8 @@ height, speed and where the camera points.
 - **Drop gates in flight:** from the goggles menu or the phone app. A refused drop says why in the
   goggles (`NO GPS`, `COURSE FULL`, ...).
 - **Records:** best laps, per-mode records and every finished run are kept on the goggles.
-- **Flight recorder:** every run is recorded (`.g3r`) and can be replayed on the PC.
+- **Flight recorder:** the goggles keep up to 24 MiB of `.g3r` telemetry for replay on the PC.
+  When space runs out, GhostGates removes the oldest completed recordings first. Save a copy of any flight you want to keep.
 - **Safe by design:** DJI's normal view keeps running underneath. If the AR stops for any reason,
   DJI's services are put back as they were. Nothing is written to flash; the root lasts until the
   goggles restart.
@@ -111,15 +119,14 @@ height, speed and where the camera points.
 - **One-tap Start AR:** roots the goggles over USB, installs the goggles programs and your courses,
   and starts AR, showing each step until it is up. It runs until you choose Quit AR in the goggles
   menu (or tap Stop AR).
-- **Menu (☰):** flight mode, courses, gates, records and logs slide in over the map, so the map has the
-  rest of the screen. Start, abort or reset a run from the top bar.
+- **Menu (☰)** opens courses, gates, records and logs over the map. Choose modes and control runs on the goggles.
 - **Spotter map:** the drone and course live on the phone, with lap times.
 - **Live view:** the drone's video on the phone, or on a second screen if the phone has one, at
   30 fps. It is the camera picture as the goggles receive it, without DJI's HUD or the AR. It is
   turned on by Start AR, which restarts the goggles' video once (about 2 s), so start AR before take-off.
 - **Courses:** a list of every course on the phone. **Sync with PC** makes the phone and the PC have the same
   courses, both ways, over Wi-Fi: new, changed and deleted ones, and the newest version wins. After the first time it
-  syncs by itself whenever **Sync with phone** is open on that PC. **Undo sync** brings back what the last sync changed
+  syncs by itself whenever **Sync** is open on that PC. **Undo sync** brings back what the last sync changed
   or deleted here (the last 20 are kept). You can also open course files. The bin removes a course from the phone and
   the goggles, and from the PC at the next sync. Start AR copies every course to the goggles. While AR runs, **Send to
   goggles** updates them there, and **Place here** lays out the selected one.
@@ -135,10 +142,11 @@ height, speed and where the camera points.
 - **Two kinds of course:**
   - **GPS course:** gates belong to their places on the map and stay there, wherever you take off.
   - **From Home Point:** the course is laid out from where the drone stands, facing north.
-- **Test fly:** fly the course in 3D (FPV and chase cameras) with keyboard and mouse, a
-  gamepad or a Steam Controller. Laps are timed.
-- **Sync with phone:** the PC and the phone get the same courses over Wi-Fi while that screen is open. Or save the
+- **Test fly:** fly the course in 3D with keyboard and mouse, switch between FPV and chase cameras and time your laps.
+- **Sync:** the PC and the phone get the same courses over Wi-Fi while that screen is open. Or save the
   one in the editor as a file.
+- **Goggles without the phone:** on the same screen, **Sync goggles** puts GhostGates and every course on goggles plugged
+  into the PC, and **Start AR** also starts it.
 - **Stream to goggles:** plug the goggles into the PC and practise the course with the 3D view
   shown in the goggles.
 
@@ -149,15 +157,13 @@ height, speed and where the camera points.
 
 ### PC: Test fly
 
-Fly the course in a 3D FPV view (FPV / chase cameras) with a keyboard, mouse,
-gamepad or Steam Controller, then stream it to goggles plugged into the PC.
+Fly the course with a keyboard and mouse in FPV or chase view. You can stream it to goggles plugged into the PC.
 
 ![PC Test fly: 3D FPV view with HUD](docs/images/pc-flight.png)
 
 ### Android: AR session
 
-The companion app with an AR session running on the goggles: the course on the map,
-lap timer, and flight modes.
+This earlier view shows the course and lap timer on the spotter map. Mode selection has since moved to the goggles.
 
 ![Android app: AR running, with the menu open over the spotter map](docs/images/android-main.png)
 
@@ -256,13 +262,16 @@ installer and portable `.exe`.
 
 ### On the field
 
-1. Design your courses on the PC. Before you leave, open **Sync with phone** there and the phone app on the same
+With only a laptop: plug the goggles into it, open **Sync** in the PC app, press **Start AR**, and go on from step 3
+(without the phone app's **Place here**). With the phone:
+
+1. Design your courses on the PC. Before you leave, open **Sync** there and the phone app on the same
    Wi-Fi, so the phone has the latest (**Courses** shows them, and when it last heard from the PC).
 2. Plug the goggles into the phone and tap **Start AR**. It copies the courses to the goggles; the
    goggles beep 10 times, then the AR appears.
 3. Double-press the goggles' back button and choose the course under **COURSE** (5D left/right, then press),
    or select it under **Courses** in the app and tap **Place here**. Unless it is a GPS course, do that with
-   the drone on the Home Point, facing north. Pick a mode, and fly.
+   the drone on the Home Point, facing north. Pick a mode on the goggles and fly.
 
 Go high and slow for your first flights, in an open field, with a spotter. GPS is good to a few
 metres, so leave room around trees and posts.
@@ -307,7 +316,7 @@ and the PC app (`%APPDATA%\GhostGates-PC\logs`).
   first rooted the Goggles 3 and drew AR race gates in the Avata 2 live feed.
 - The wider DJI FPV / goggles reverse-engineering community.
 - **[Orbitron](https://github.com/theleagueof/orbitron)** by Matt McInerney, the HUD and menu font,
-  used under the SIL Open Font License 1.1 (see `Goggles/fonts/OFL-Orbitron.txt`).
+  also used in both apps, under the SIL Open Font License 1.1 (see `Goggles/fonts/OFL-Orbitron.txt`).
 
 ---
 
@@ -320,8 +329,8 @@ for others over a network, you must offer them its source too.
 It is built on the original [hambats/g3ar](https://github.com/hambats/g3ar), released under the MIT
 License; that notice is kept in [LICENSE-MIT-g3ar.txt](LICENSE-MIT-g3ar.txt).
 
-The license covers this project's own code only. The Orbitron font (`Goggles/fonts/`, and baked
-into `Goggles/src/font_orbitron.h`) keeps its own SIL Open Font License 1.1. It does **not** cover DJI's libraries,
+The license covers this project's own code only. The Orbitron font (`Goggles/fonts/`, baked
+into `Goggles/src/font_orbitron.h`, and copied to `PC/src/fonts/` and `Android/app/src/main/res/font/`) keeps its own SIL Open Font License 1.1. It does **not** cover DJI's libraries,
 firmware or trademarks, which remain the property of their owners. This is an unofficial
 hobby project and is not affiliated with or endorsed by DJI. Rooting your goggles and
 flying are done at your own risk.

@@ -9,27 +9,23 @@ import java.util.List;
 import java.util.function.BiFunction;
 
 /**
- * What add-ons bring to the app: more modes, their marks on the flight map, and another way to fly a course. They live
+ * Add-ons supply mode status, results, map markers and alternative routes. They live
  * in src/addons/ (the full version) and are found by name when the app starts; GhostGates Core has none, and then every
  * list here is empty and {@link #route} is null.
  */
 final class Addons {
     private Addons() { }
 
-    /** A mode the goggles have through an add-on: its button, its own list (a shape, a level...), how it scores. */
+    /** How to show a goggles mode on the flight map and in records and results. */
     abstract static class Mode {
         final String id, label;
-        final int desc; // string resource
-        Mode(String id, String label, int desc) { this.id = id; this.label = label; this.desc = desc; }
-        /** what the goggles call each choice in the mode's own list, and what the app shows; empty: no list */
-        String[] optIds() { return new String[0]; }
+        Mode(String id, String label) { this.id = id; this.label = label; }
+        /** Labels in the order used in status and results files. */
         String[] optLabels() { return new String[0]; }
-        int defaultOpt() { return 0; }
-        String optSection() { return ""; }
         String fmtScore(float v) { return MainActivity.fmtTime(v); }
         /** the records line's label for choice opt */
         String record(int opt) { return "Best"; }
-        /** after the mode's name in the results and the menu */
+        /** after the mode's name in the results */
         String detail(int opt) {
             String[] l = optLabels();
             return opt >= 0 && opt < l.length ? " · " + l[opt] : "";
@@ -64,8 +60,6 @@ final class Addons {
 
     /** Another way to fly the course (the status file's V line says it is in use); null in Core: every course is a loop. */
     interface Route {
-        String raceDetail();                      /* after "Race" in the menu, instead of the laps */
-        String raceNote();                        /* added to the Race description */
         String record(String mode);               /* the records line's label, or null for the usual */
         String[] raceHeader(int run, float[] c, int ngates, String bestS);
         String lap();                             /* "RUN " where a loop says "LAP " */
@@ -75,6 +69,9 @@ final class Addons {
 
     static final List<Mode> MODES = new ArrayList<>();
     static final List<MapPart> MAP = new ArrayList<>();
+    /** how the course-file lines an add-on owns start ("# feature "): kept with a course and sent on to the goggles;
+     *  in Core there are none, and such lines are left out */
+    static final List<String> COURSE_LINES = new ArrayList<>();
     static Route route;
 
     static Mode mode(String id) {

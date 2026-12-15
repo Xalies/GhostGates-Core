@@ -1,16 +1,12 @@
 import { Euler, Quaternion, Vector3 } from 'three';
 import { type Vec3, vec3, v3len } from './types';
 
-export type FlightMode = 'acro' | 'angle';
-
 export interface DroneState {
   pos: Vec3;
   vel: Vec3;
   attitude: Quaternion;
-  rates: Vector3;
   heading: number; // clockwise from north
-  angleHeading: number; // the yaw target in Angle mode
-  mode: FlightMode;
+  yawTarget: number;
   throttle: number; // motor thrust fraction, 0–1
 }
 
@@ -27,14 +23,11 @@ const LEVEL_HOVER = GRAVITY / MAX_THRUST;
 const LINEAR_DRAG = 0.1;
 const QUADRATIC_DRAG = 0.009;
 const MAX_YAW_RATE = 3.5;
-const MAX_PITCH_ROLL_RATE = 6.3;
 const MAX_TILT = 0.87;
 const ANGLE_RESPONSE = 14;
-const RATE_RESPONSE = 28;
 const MOTOR_RESPONSE = 22;
 const STEP_LIMIT = 1 / 120;
 
-const bodyAxis = new Vector3();
 const worldDirection = new Vector3();
 const rotation = new Quaternion();
 const angleTarget = new Euler(0, 0, 0, 'YXZ');
@@ -44,20 +37,14 @@ export function createDrone(pos = vec3(0, 0, -2), heading = 0): DroneState {
     pos: { ...pos },
     vel: vec3(),
     attitude: new Quaternion().setFromEuler(new Euler(0, -heading, 0, 'YXZ')),
-    rates: new Vector3(),
     heading,
-    angleHeading: heading,
-    mode: 'angle',
+    yawTarget: heading,
     throttle: LEVEL_HOVER,
   };
 }
 
-export function stepDrone(s: DroneState, input: DroneInput, dt: number, mode: FlightMode = 'angle'): void {
-  if (s.mode !== mode) {
-    s.rates.set(0, 0, 0);
-    s.angleHeading = s.heading;
-    s.mode = mode;
-  }
+/** The drone levels itself: the right stick sets a tilt, and the throttle is manual, level-hover thrust in the middle. */
+export function stepDrone(s: DroneState, input: DroneInput, dt: number): void {
   // A long render frame must not become one large physics jump.
   const steps = Math.max(1, Math.ceil(dt / STEP_LIMIT));
   const stepTime = dt / steps;
@@ -65,20 +52,9 @@ export function stepDrone(s: DroneState, input: DroneInput, dt: number, mode: Fl
 }
 
 function integrate(s: DroneState, input: DroneInput, dt: number): void {
-  // Local coordinates are right, up and back. Rates are around the drone's own axes.
-  if (s.mode === 'acro') {
-    bodyAxis.set(input.pitch * MAX_PITCH_ROLL_RATE, -input.yaw * MAX_YAW_RATE, -input.roll * MAX_PITCH_ROLL_RATE);
-    s.rates.lerp(bodyAxis, 1 - Math.exp(-RATE_RESPONSE * dt));
-    const rate = s.rates.length();
-    if (rate > 1e-6) {
-      bodyAxis.copy(s.rates).divideScalar(rate);
-      s.attitude.multiply(rotation.setFromAxisAngle(bodyAxis, rate * dt)).normalize();
-    }
-  } else {
-    s.angleHeading += input.yaw * MAX_YAW_RATE * dt;
-    angleTarget.set(input.pitch * MAX_TILT, -s.angleHeading, -input.roll * MAX_TILT);
-    s.attitude.slerp(rotation.setFromEuler(angleTarget), 1 - Math.exp(-ANGLE_RESPONSE * dt));
-  }
+  s.yawTarget += input.yaw * MAX_YAW_RATE * dt;
+  angleTarget.set(input.pitch * MAX_TILT, -s.yawTarget, -input.roll * MAX_TILT);
+  s.attitude.slerp(rotation.setFromEuler(angleTarget), 1 - Math.exp(-ANGLE_RESPONSE * dt));
 
   worldDirection.set(0, 0, -1).applyQuaternion(s.attitude);
   if (Math.hypot(worldDirection.x, worldDirection.z) > 0.05) {

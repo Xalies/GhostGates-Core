@@ -2,6 +2,11 @@ import { Gate, vec3, DEFAULT_GATE_COLOR, GATE_HALF, MAX_GATES } from './types';
 
 const EARTH_RADIUS = 6_371_000;
 
+/** how the course-file lines an add-on owns start ("# feature "): kept with the course as they are (see AddonApp.courseLines);
+    without the add-on there are none, and such lines are left out */
+export const courseLinePrefixes: string[] = [];
+const ownedLine = (line: string) => courseLinePrefixes.some(prefix => line.startsWith(prefix));
+
 export function parseCourse(text: string): Gate[] {
   const gates: Gate[] = [];
   let origin: { lat: number; lon: number } | undefined;
@@ -52,7 +57,7 @@ export const validGeo = (lat: number, lon: number) =>
   Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 85 && Math.abs(lon) <= 180;
 
 /** A course file with its name, location and route (p2p: flown once from gate 1 to the last gate, not as a loop). A goggles course (GPS radians) is a GPS course measured from gate 1. */
-export function parseCourseFile(text: string): { gates: Gate[]; name?: string; geo?: TrackGeo; p2p: boolean } {
+export function parseCourseFile(text: string): { gates: Gate[]; name?: string; geo?: TrackGeo; p2p: boolean; extra: string[] } {
   const gates = parseCourse(text);
   const name = text.match(/^# name: (.+)$/m)?.[1].trim();
   let geo: TrackGeo | undefined;
@@ -67,15 +72,17 @@ export function parseCourseFile(text: string): { gates: Gate[]; name?: string; g
       if (validGeo(lat, lon)) geo = { lat, lon, gps: true };
     }
   }
-  return { gates, name, geo, p2p: /^# route: point\s*$/m.test(text) };
+  const extra = text.split('\n').map(line => line.trim()).filter(ownedLine);
+  return { gates, name, geo, p2p: /^# route: point\s*$/m.test(text), extra };
 }
 
-export function serializeCourse(gates: Gate[], name?: string, geo?: TrackGeo | null, p2p = false): string {
+export function serializeCourse(gates: Gate[], name?: string, geo?: TrackGeo | null, p2p = false, extra: string[] = []): string {
   let out = '# ghostgates-pc course: north east up(m) heading(deg) size(m) [ring] [#RRGGBB]\n';
   if (name) out += `# name: ${name.replace(/[\r\n]/g, ' ')}\n`;
   if (p2p) out += '# route: point\n'; // older versions skip this line and fly a loop
   // "# gps:" tells the goggles to put the gates at their places on the map; "# map:" is only for the editor
   if (geo) out += `# ${geo.gps ? 'gps' : 'map'}: ${geo.lat.toFixed(7)} ${geo.lon.toFixed(7)}\n`;
+  for (const line of extra) if (ownedLine(line)) out += `${line.replace(/[\r\n]/g, ' ')}\n`;
   for (const g of gates) {
     const color = g.color === undefined || g.color === DEFAULT_GATE_COLOR ? '' : ` #${g.color.toString(16).padStart(6, '0').toUpperCase()}`;
     out += `N ${g.pos.x.toFixed(2)} ${g.pos.y.toFixed(2)} ${(-g.pos.z).toFixed(1)} ${(g.hdg * 180 / Math.PI).toFixed(1)} ${(2 * g.half).toFixed(1)}${g.ring ? ' ring' : ''}${color}\n`;

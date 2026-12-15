@@ -16,8 +16,10 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginEnd="16dp"
-        android:textColor="@color/text_primary"
-        android:textSize="16sp" />
+        android:textColor="@color/gg_ink"
+        android:fontFamily="@font/gg_display"
+        android:textAllCaps="true"
+        android:textSize="15sp" />
 
     <TextView
         android:id="@+id/row_value"
@@ -27,6 +29,6 @@
         android:ellipsize="end"
         android:gravity="end"
         android:maxLines="1"
-        android:textColor="@color/text_muted"
+        android:textColor="@color/gg_muted"
         android:textSize="14sp" />
 </LinearLayout>

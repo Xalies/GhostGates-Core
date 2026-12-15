@@ -25,8 +25,9 @@ final class Goggles {
 
     static final int VID = 0x2CA3, PID = 0x0020;
     static final String DIR = "/data/local/tmp/ghostgates";
+    private static final String WALLPAPER = "ghostgates-avata-2.jpg";
     /** pushed from the APK's assets on every start (course.txt, .best and flights/ on the goggles are kept) */
-    static final String[] FILES = {"ghostgates", "ghostgates.sh", "ghostgateshook.so", "g3cap", "g3vidhook.so", "g3vid.sh"};
+    static final String[] FILES = {"ghostgates", "ghostgates.sh", "ghostgateshook.so", "g3cap", "g3vidhook.so", "g3vid.sh", WALLPAPER};
 
     /** kernel release -> {selinux_state phys, expected avc VA, expected ss VA}; from /dev/mem kallsyms dumps. */
     static final Map<String, String[]> KNOWN = new HashMap<>();
@@ -142,18 +143,41 @@ final class Goggles {
         }
     }
 
-    /** Push ghostgates, ghostgates.sh and the hook; skip a file whose size and md5 already match. */
+    static void pushChecked(AdbUsb adb, byte[] bytes, String path, int mode) throws IOException {
+        adb.push(bytes, path, mode);
+        if (!adb.shell("md5sum " + path + " 2>/dev/null", 5000).trim().startsWith(md5(bytes)))
+            throw new IOException("Could not verify " + path + " on the goggles.");
+    }
+
+    /** Copy the programs and disconnected-screen wallpaper only when their content changes. */
     static void deploy(AdbUsb adb, AssetManager am, Log log) throws IOException {
+        if (!CoreUpdates.mayDeploy(adb, true, log)) return;
         adb.shell("mkdir -p " + DIR + "/flights", 5000);
         int pushed = 0;
         for (String name : FILES) {
             byte[] b = asset(am, name);
             String have = adb.shell("md5sum " + DIR + "/" + name + " 2>/dev/null", 5000).trim();
-            if (have.startsWith(md5(b))) continue;
-            adb.push(b, DIR + "/" + name, 0100755);
+            String sum = md5(b);
+            if (have.startsWith(sum)) continue;
+            // An interrupted transfer or a different edition must never inherit a signed Core version.
+            if (pushed == 0) CoreUpdates.clearVersion(adb);
+            if (WALLPAPER.equals(name)) {
+                // An interrupted transfer must leave the last usable image intact.
+                String path = DIR + "/" + name, stage = path + ".android";
+                adb.push(b, stage, 0100644);
+                String result = adb.shell("chmod 644 " + stage + " && md5sum " + stage, 5000);
+                if (!result.trim().startsWith(sum) ||
+                        !adb.shell("mv -f " + stage + " " + path + " && echo OK", 5000).trim().equals("OK"))
+                    throw new IOException("Could not install the goggles wallpaper. Try again.");
+                log.log("Updated goggles wallpaper");
+            } else {
+                pushChecked(adb, b, DIR + "/" + name, 0100755);
+            }
             pushed++;
         }
-        adb.shell("chmod 755 " + DIR + "/ghostgates " + DIR + "/ghostgates.sh " + DIR + "/g3cap " + DIR + "/g3vid.sh", 5000); // this adbd ignores the SEND mode
+        if (!adb.shell("chmod 755 " + DIR + "/ghostgates " + DIR + "/ghostgates.sh " + DIR + "/g3cap " + DIR + "/g3vid.sh && echo OK",
+                5000).trim().equals("OK")) throw new IOException("Could not make the goggles programs executable.");
+        CoreUpdates.markInstalled(adb, am);
         log.log(pushed == 0 ? "GhostGates already up to date on the goggles" : "pushed " + pushed + " file(s) to the goggles");
     }
 
@@ -191,14 +215,18 @@ final class Goggles {
         return n;
     }
 
-    /** Push one file from the APK if it differs (live view needs only g3cap). */
-    static void ensure(AdbUsb adb, AssetManager am, String name) throws IOException {
-        byte[] b = asset(am, name);
-        String have = adb.shell("md5sum " + DIR + "/" + name + " 2>/dev/null", 5000).trim();
-        if (have.startsWith(md5(b))) return;
-        adb.shell("mkdir -p " + DIR, 5000);
-        adb.push(b, DIR + "/" + name, 0100755);
-        adb.shell("chmod 755 " + DIR + "/" + name, 5000);
+    /** Live View can run independently of Start AR. Respect updates in both paths. */
+    static void ensureLive(AdbUsb adb, AssetManager am) throws IOException {
+        if (!CoreUpdates.mayDeploy(adb, false, null)) return;
+        for (String name : new String[]{"g3vidhook.so", "g3vid.sh"}) {
+            byte[] b = asset(am, name);
+            String have = adb.shell("md5sum " + DIR + "/" + name + " 2>/dev/null", 5000).trim();
+            if (have.startsWith(md5(b))) continue;
+            CoreUpdates.clearVersion(adb);
+            adb.shell("mkdir -p " + DIR, 5000);
+            pushChecked(adb, b, DIR + "/" + name, 0100755);
+            adb.shell("chmod 755 " + DIR + "/" + name, 5000);
+        }
     }
 
     static String md5(byte[] b) {

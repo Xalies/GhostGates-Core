@@ -2,6 +2,7 @@
    NED to Three.js: ghostgates (x=north, y=east, z=down) → Three.js (x=east, y=up, z=south).
    conversion: three.x = ned.y, three.y = -ned.z, three.z = -ned.x */
 
+import { tokenHex } from '../theme';
 import * as THREE from 'three';
 import { Vec3 } from '../core/types';
 
@@ -206,39 +207,52 @@ function addScenery(parent: THREE.Scene): THREE.Group {
   return scene;
 }
 
-/* build a 3D gate mesh: a colored wireframe square */
-/** a gate: a square frame, or a ring with `ring`; `start` adds the start/finish banner (gate 1). Parts with
+/** A gate as the goggles draw it: a square frame or a `ring`, with bold corners, slimmer sides, dark edges and a second,
+    thinner frame behind it (the far side, as the course is flown); `start` adds the start/finish banner. What each part is
+    stands in userData.part ('frame', 'back', 'core': the light in the next gate's corners, 'edge', 'pane'); parts with
     userData.fixed keep their own colours when the gate is recoloured. */
-export function createGateMesh(half: number, color: number, next: boolean, ring = false, start = false): THREE.Group {
+export function createGateMesh(half: number, color: number, next: boolean, ring = false, start = false, thickness = 0.2): THREE.Group {
   const g = new THREE.Group();
-  const s = half;
-  const thickness = 0.20;
-  const mat = new THREE.MeshStandardMaterial({
-    color, emissive: color, emissiveIntensity: next ? 0.8 : 0.3,
-    roughness: 0.3, metalness: 0.6, transparent: true,
-  });
-  const fillMaterial = new THREE.MeshStandardMaterial({ color, transparent: true, opacity: next ? 0.12 : 0.04, side: THREE.DoubleSide });
-  // the see-through pane inside the frame
-  const pane = new THREE.Mesh(ring ? new THREE.CircleGeometry(s, 48) : new THREE.PlaneGeometry(2 * s, 2 * s), fillMaterial);
-  pane.userData.pane = true;
-  g.add(pane);
+  const s = half, depth = 0.2 * s + 1.5 * thickness;
+  const plain = (opacity: number) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, toneMapped: false });
+  const frame = plain(1), back = plain(0.75), core = plain(next ? 1 : 0);
+  const edge = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.45, side: THREE.BackSide, depthWrite: false });
+  const add = (geometry: THREE.BufferGeometry, material: THREE.Material, part: string, at?: [number, number, number], turn = 0) => {
+    const mesh = new THREE.Mesh(geometry, material);
+    if (at) mesh.position.set(...at);
+    mesh.rotation.z = turn;
+    mesh.userData.part = part;
+    g.add(mesh);
+  };
+  // the see-through pane inside the frame: only for picking a gate out in Design
+  const pane = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false, toneMapped: false });
+  add(ring ? new THREE.CircleGeometry(s, 48) : new THREE.PlaneGeometry(2 * s, 2 * s), pane, 'pane');
+  const bold = 1.3 * thickness, slim = 0.6 * thickness, rim = 0.3 * thickness;
   if (ring) {
-    g.add(new THREE.Mesh(new THREE.TorusGeometry(s, thickness / 2, 10, 48), mat));
+    add(new THREE.TorusGeometry(s, slim / 2, 8, 64), frame, 'frame');
+    add(new THREE.TorusGeometry(s, slim / 2 + rim / 2, 8, 64), edge, 'edge');
+    add(new THREE.TorusGeometry(s, slim / 3, 6, 48), back, 'back', [0, 0, depth]);
+    for (let q = 0; q < 4; q++) { // bold where a square has its corners
+      const from = Math.PI / 4 + q * Math.PI / 2 - Math.PI / 8;
+      add(new THREE.TorusGeometry(s, bold / 2, 8, 14, Math.PI / 4), frame, 'frame', undefined, from);
+      add(new THREE.TorusGeometry(s, bold / 2 + rim / 2, 8, 14, Math.PI / 4), edge, 'edge', undefined, from);
+    }
   } else {
-    // four bars
-    const bar = (lx: number, ly: number, lz: number) => new THREE.BoxGeometry(lx, ly, lz);
-    const top = new THREE.Mesh(bar(2 * s, thickness, thickness), mat);
-    top.position.y = s;
-    g.add(top);
-    const bot = new THREE.Mesh(bar(2 * s, thickness, thickness), mat);
-    bot.position.y = -s;
-    g.add(bot);
-    const left = new THREE.Mesh(bar(thickness, 2 * s + thickness, thickness), mat);
-    left.position.x = -s;
-    g.add(left);
-    const right = new THREE.Mesh(bar(thickness, 2 * s + thickness, thickness), mat);
-    right.position.x = s;
-    g.add(right);
+    for (let side = 0; side < 4; side++) {
+      const turn = side * Math.PI / 2, c = Math.round(Math.cos(turn)), n = Math.round(Math.sin(turn));
+      const bar = (x: number, length: number, thick: number, deep: number, material: THREE.Material, part: string, z = 0) =>
+        add(new THREE.BoxGeometry(length, thick, deep), material, part, [c * x - n * s, n * x + c * s, z], turn);
+      bar(0, s, slim, slim, frame, 'frame');
+      bar(0, s, slim + rim, slim + rim, edge, 'edge');
+      bar(0, 2 * s, slim * 0.66, slim * 0.66, back, 'back', depth);
+      for (const end of [-1, 1]) { // the corners: a quarter of the side each way
+        const x = end * (0.75 * s + bold / 4), length = s / 2 + bold / 2;
+        bar(x, length, bold, bold, frame, 'frame');
+        bar(x, length + rim, bold + rim, bold + rim, edge, 'edge');
+        bar(x, length - bold * 0.7, bold * 0.34, bold * 1.06, core, 'core');
+      }
+      add(new THREE.BoxGeometry(slim * 0.5, slim * 0.5, depth), back, 'back', [c * s - n * s, n * s + c * s, depth / 2]);
+    }
   }
   if (start) {
     // start/finish: a chequered banner across the top, two rows of six squares, as on the goggles
@@ -261,7 +275,7 @@ export function createGateMesh(half: number, color: number, next: boolean, ring 
 /* create a ring mesh (torus) */
 export function createRingMesh(radius: number, active: boolean): THREE.Mesh {
   const mat = new THREE.MeshStandardMaterial({
-    color: 0x00e0ff, emissive: 0x00e0ff,
+    color: tokenHex('target'), emissive: tokenHex('target'),
     emissiveIntensity: active ? 0.8 : 0.2,
     transparent: true, opacity: active ? 0.9 : 0.4,
     roughness: 0.2, metalness: 0.8,

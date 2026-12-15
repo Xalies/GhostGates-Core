@@ -1,5 +1,5 @@
-/* course_test: is there always a gate to see when the pilot expects one? The goggles menu and the start-up lay the
- * course out, and a dropped gate is in view. It includes the core, like update_test (built and run the same way):
+/* course_test: is there always a gate to see when the pilot expects one? Gates wait for a course or mode choice,
+ * and a dropped gate is in view. It includes the core, like update_test (built and run the same way):
  *   aarch64-linux-android28-clang -O2 -std=c11 -D_GNU_SOURCE -I../src -o course_test course_test.c -lm
  */
 #include "../src/ghostgates_core.c"
@@ -31,6 +31,7 @@ static void fly(double s, float h) {
 }
 static void key(int k) { fly(0.3, 0), core_key(T, k, 1), fly(0.1, 0), core_key(T, k, 0); }
 static void open_menu(void) { key(K_BACK), key(K_BACK); }
+static int mock_pip(int set) { static int mode; if (set >= 0) mode = set; return mode; }
 static void restart(void) { g_menu = 0, g_mode = MODE_FREE, g_run = RUN_IDLE; core_init("./course.txt", 0, 1, 814, 0.08); core_cmd(T, "refresh"); }
 static void wipe(void) { remove("./course.txt"), remove("./course.txt.best"), remove("./course.txt.chal"); }
 
@@ -45,35 +46,48 @@ int main(void) {
 
     puts("new goggles, one course sent");
     wipe(), restart();
-    CHECK(g_ng == 3 && !strcmp(g_course_name, "Oval"), "it is out when AR starts, before any GPS fix");
+    CHECK(!g_ng && !g_course_name[0], "startup and sync leave the only GPS course unloaded");
     core_set_origin(LA, LO), fly(2, 0);
-    CHECK(g_ng == 3, "and stays");
-    core_cmd(T, "clear"), restart();
+    CHECK(!g_ng, "a GPS fix does not select a course");
+    core_cmd(T, "mode free");
+    CHECK(g_ng == 3 && !strcmp(g_course_name, "Oval"), "selecting Free Fly lays out the only GPS course");
+    core_cmd(T, "clear"), restart(), core_cmd(T, "mode free");
     CHECK(g_ng == 0, "once cleared it stays cleared");
-    wipe(), nlib = 2, restart();
+    wipe(), nlib = 2, restart(), core_cmd(T, "mode free");
     CHECK(g_ng == 0, "with two to choose from none is laid out");
     nlib = 1;
 
     puts("the flight of 2026-12-13: the COURSE row looked at, but not pressed");
     core_cmd(T, "clear"), fly(1, 0);
     open_menu(), key(K_RIGHT), key(K_DOWN), key(K_UP), key(K_ENTER);
-    CHECK(g_mode == MODE_TRAIN && !g_menu && g_ng == 3, "picking TRAINING lays it out");
+    CHECK(g_mode == MODE_TRAIN && !g_menu && g_ng == 3, "picking TRAINING lays out its GPS course and closes the menu");
+    CHECK(g_run == RUN_IDLE && !race_live() && !menu_row(MI_ACTION), "the mode choice leaves Training idle with no Start Run row");
+    key(K_ENTER);
+    CHECK(g_run == RUN_GO && race_live(), "a separate goggles 5D press starts Training");
     core_cmd(T, "clear"), core_cmd(T, "mode train"), core_cmd(T, "start");
     CHECK(g_run == RUN_IDLE, "training without a gate does not start");
-    open_menu(), key(K_DOWN), key(K_DOWN), key(K_ENTER);
-    CHECK(g_run == RUN_GO && g_ng == 3, "START RUN lays it out and starts");
+    key(K_ENTER);
+    CHECK(g_run == RUN_GO && g_ng == 3, "5D uses the course library if Training has no gates");
+    open_menu();
+    CHECK(g_menu_sel == MI_ACTION && menu_row(MI_ACTION), "the menu offers Stop Run while Training is active");
+    key(K_ENTER);
+    CHECK(g_run == RUN_IDLE && !race_live(), "Stop Run stops recording Training laps");
 
     puts("a course without GPS, laid out from where the drone stands");
     nlib = 2, core_cmd(T, "mode free"), core_cmd(T, "clear");
     open_menu(), key(K_DOWN), key(K_RIGHT), key(K_UP), key(K_RIGHT), key(K_RIGHT), key(K_ENTER);
-    CHECK(g_mode == MODE_RACE && g_ng == 0, "picking RACE does not lay it out yet");
-    open_menu(), key(K_DOWN), key(K_DOWN), key(K_RIGHT), key(K_DOWN), key(K_ENTER);
-    CHECK(g_run == RUN_COUNT && g_ng == 2 && !strcmp(g_course_name, "Park"), "START RUN does");
+    CHECK(g_mode == MODE_RACE && g_run == RUN_IDLE && g_ng == 0, "picking Race waits before placing the local course or starting");
+    open_menu(), key(K_DOWN), key(K_DOWN), key(K_LEFT), key(K_BACK);
+    key(K_ENTER);
+    CHECK(g_run == RUN_COUNT && g_ng == 2 && !strcmp(g_course_name, "Park"), "5D places the confirmed local course and starts after discarding later menu edits");
+    restart(), open_menu();
+    CHECK(g_lib_sel == 1 && !g_ng && !g_course_name[0], "menu points to the saved course without activating it");
+    key(K_BACK);
 
     puts("gates already out");
     core_cmd(T, "abort"), core_cmd(T, "mode free");
     core_cmd(T, "clear"), core_cmd(T, "drop 12"), core_cmd(T, "mode train");
-    open_menu(), key(K_DOWN), key(K_DOWN), key(K_ENTER);
+    key(K_ENTER);
     CHECK(g_run == RUN_GO && g_ng == 1, "the pilot's own gate is not replaced");
     open_menu(), key(K_UP), key(K_RIGHT), key(K_DOWN), key(K_BACK);
     CHECK(g_ng == 1, "back changes nothing");
@@ -120,6 +134,17 @@ int main(void) {
         char what[80];
         snprintf(what, sizeof(what), "%4.0f m: %s", 600 - AT[i].back, far ? "marker" : "gates");
         CHECK(far == AT[i].far, what);
+    }
+
+    if (!g_naddon) {
+        puts("the single-click start and DJI double-click passthrough in Core");
+        core_pip = mock_pip;
+        core_cmd(T, "mode rings"), key(K_DIAL);
+        CHECK(!core_dial_wanted() && g_run == RUN_IDLE, "a single dial tap leaves DJI the double-click window");
+        fly(0.7, 0);
+        CHECK(g_run == RUN_COUNT, "a single tap starts when that window ends");
+        core_cmd(T, "abort"), key(K_DIAL), key(K_DIAL), core_passthrough(T, "test double tap"), fly(0.7, 0);
+        CHECK(g_run == RUN_IDLE && mock_pip(-1) == 2, "a double tap opens passthrough and leaves the mode idle");
     }
 
     printf("course_test: %s (%d failed)\n", fails ? "FAILED" : "all passed", fails);

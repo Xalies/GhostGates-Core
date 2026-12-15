@@ -12,6 +12,8 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.view.View;
 
+import androidx.core.content.res.ResourcesCompat;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -19,7 +21,7 @@ import java.util.Locale;
 /**
  * Spotter map: a top-down view (north up) of what ghostgates shows in the goggles, drawn from
  * /data/local/tmp/ghostgates/status.txt (metres from the first GPS fix, never coordinates):
- *   T secs | M mode run laps | D n e up hdg speed | G num n e up hdg isNext size | R n e up hdg size active |
+ *   T secs | M mode run laps | I 1 (instruments only) | D n e up hdg speed | G num n e up hdg isNext size | R n e up hdg size active |
  *   V route (another way to fly the gates, an add-on's) | C a b c | A lap... | B best | X score isBest topKmh | L laps lap best last n
  * run: 0 idle, 1 countdown, 2 going, 3 finished. Add-ons' modes have lines of their own, drawn by Addons.MAP.
  */
@@ -27,8 +29,10 @@ public class SpotterView extends View {
     private static final class Gate { int num; float n, e, h, hdg, half = 2; boolean next; }
     private static final class Ring { float n, e, h, hdg, half; boolean active; }
 
-    static final int GREEN = 0xFF91BFA4, CYAN = 0xFF85CFD7, AMBER = 0xFFFFA970,
-            ORANGE = 0xFFE98C5F, GRID = 0xFF282925, MUTED = 0xFFA6A49D, BACKGROUND = 0xFF141512;
+    // the goggles' colours, as in res/values/colors.xml: GREEN a standard gate, CYAN target, YELLOW best and countdown,
+    // ORANGE accent, NEAR and RED a warning and its worse half, OUTLINE and GLASS a panel's
+    static final int GREEN = 0xFF00FF40, CYAN = 0xFF20D0FF, YELLOW = 0xFFFFD020, ORANGE = 0xFFFF7A1A, NEAR = 0xFFFFB020,
+            RED = 0xFFFF4040, GRID = 0xFF1B242C, MUTED = 0xFFB0B8C0, BACKGROUND = 0xFF0A0E12, OUTLINE = 0xBFFF7A1A, GLASS = 0xF00C1014;
 
     private final TextPaint p = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     final DashPathEffect dash = new DashPathEffect(new float[] {14, 10}, 0);
@@ -54,6 +58,23 @@ public class SpotterView extends View {
         postInvalidate();
     }
 
+    /** the goggles' font, for titles and numbers */
+    static Typeface display(Context c) { return ResourcesCompat.getFont(c, R.font.gg_display); }
+
+    /** a panel like the goggles': dark glass, two corners cut off, an outline */
+    static void panel(Canvas cv, Paint p, float l, float t, float r, float b, float cut, int outline, float dp) {
+        Path shape = new Path();
+        CutDrawable.outline(shape, l, t, r, b, cut);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(GLASS);
+        cv.drawPath(shape, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.5f * dp);
+        p.setColor(outline);
+        cv.drawPath(shape, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+
     private static String fmtTime(float s) { return MainActivity.fmtTime(s); }
 
     @Override protected void onDraw(Canvas cv) {
@@ -68,7 +89,7 @@ public class SpotterView extends View {
         List<Gate> gates = new ArrayList<>();
         List<Ring> rings = new ArrayList<>();
         List<Float> hist = new ArrayList<>();
-        boolean point = false;
+        boolean point = false, instrumentsOnly = false;
         for (Addons.MapPart part : Addons.MAP) part.reset();
         for (String line : status.split("\n")) {
             String[] f = line.trim().split("\\s+");
@@ -77,6 +98,7 @@ public class SpotterView extends View {
                 for (Addons.MapPart part : Addons.MAP) if (!taken) taken = part.line(f);
                 if (taken) continue;
                 switch (f[0]) {
+                    case "I": instrumentsOnly = "1".equals(f[1]); break;
                     case "M": mode = f[1]; run = Integer.parseInt(f[2]); laps = Integer.parseInt(f[3]); break;
                     case "D":
                         drone = new float[] {fl(f[1]), fl(f[2]), fl(f[3]), fl(f[4]), f.length > 5 ? fl(f[5]) : -1};
@@ -145,14 +167,12 @@ public class SpotterView extends View {
 
         if (!live) {
             p.setStyle(Paint.Style.FILL);
-            p.setTypeface(Typeface.DEFAULT_BOLD);
-            p.setTextSize(20 * dp);
-            String caption = fit(note, w - 40 * dp);
+            p.setTypeface(display(getContext()));
+            p.setTextSize(18 * dp);
+            String caption = fit(note.toUpperCase(Locale.ROOT), w - 40 * dp);
             float half = p.measureText(caption) / 2;
-            p.setColor(BACKGROUND);
-            cv.drawRoundRect(ox - half - 18 * dp, oy - 23 * dp, ox + half + 18 * dp, oy + 23 * dp,
-                    10 * dp, 10 * dp, p);
-            p.setColor(0xFFE7E5DD);
+            panel(cv, p, ox - half - 18 * dp, oy - 23 * dp, ox + half + 18 * dp, oy + 23 * dp, 10 * dp, OUTLINE, dp);
+            p.setColor(Color.WHITE);
             cv.drawText(caption, ox - half, oy - (p.ascent() + p.descent()) / 2, p);
             return;
         }
@@ -174,7 +194,7 @@ public class SpotterView extends View {
         if (showCourse) {
             for (Gate g : gates) {
                 float[] q = xy.apply(g.n, g.e);
-                bar(cv, q[0], q[1], g.hdg, g.half * s, g.next ? 5 * dp : 3 * dp, g.next ? AMBER : GREEN, 1.5f * s);
+                bar(cv, q[0], q[1], g.hdg, g.half * s, g.next ? 5 * dp : 3 * dp, g.next ? ORANGE : GREEN, 1.5f * s);
                 float radius = gateLabelGap(g, s, dp);
                 labelSpace.add(new RectF(q[0] - radius, q[1] - radius, q[0] + radius, q[1] + radius));
                 if (g.next && (run == 2 || !mode.equals("race"))) target = q;
@@ -223,11 +243,13 @@ public class SpotterView extends View {
         p.setStyle(Paint.Style.FILL);
         p.setColor(BACKGROUND);
         cv.drawRect(0, 0, w, top, p);
-        String[] hs = header(mode, run, laps, c, best, gates.size(), point && gates.size() > 1);
-        int headCol = run == 1 ? AMBER : Color.WHITE;
-        if (mode.equals("rings") && run == 2 && c != null && c[0] < 5) headCol = 0xFFFF8B7C;
-        p.setTypeface(Typeface.DEFAULT_BOLD);
-        p.setTextSize(Math.min(23 * dp, top * 0.38f));
+        String[] hs = instrumentsOnly ? new String[] {"FLIGHT INSTRUMENTS", "No course selected"}
+                : header(mode, run, laps, c, best, gates.size(), point && gates.size() > 1);
+        hs[0] = hs[0].toUpperCase(Locale.ROOT);
+        int headCol = run == 1 ? YELLOW : Color.WHITE;
+        if (mode.equals("rings") && run == 2 && c != null && c[0] < 5) headCol = RED;
+        p.setTypeface(display(getContext()));
+        p.setTextSize(Math.min(21 * dp, top * 0.35f));
         p.setColor(headCol);
         cv.drawText(fit(hs[0], w - 32 * dp), 16 * dp, top * 0.49f, p);
         float headerWidth = p.measureText(hs[0]);
@@ -254,7 +276,8 @@ public class SpotterView extends View {
 
         // lap list, bottom right
         if (visibleLaps > 0 && (mode.equals("train") || mode.equals("race"))) {
-            p.setTextSize(14 * dp);
+            p.setTypeface(display(getContext()));
+            p.setTextSize(13 * dp);
             float y = h - 14 * dp - visibleLaps * 20 * dp;
             p.setColor(MUTED);
             cv.drawText(point ? "RUNS" : "LAPS", w - 100 * dp, y, p);
@@ -262,7 +285,7 @@ public class SpotterView extends View {
                 y += 20 * dp;
                 float v = hist.get(i);
                 boolean isBest = best > 0 && Math.abs(v - best) < 0.006f && !mode.equals("race");
-                p.setColor(isBest ? AMBER : i == 0 ? Color.WHITE : MUTED);
+                p.setColor(isBest ? YELLOW : i == 0 ? Color.WHITE : MUTED);
                 cv.drawText(fmtTime(v), w - 100 * dp, y, p);
             }
         }
@@ -271,17 +294,14 @@ public class SpotterView extends View {
         if (x != null && run == 3) {
             float bw = Math.min(w - 40 * dp, 420 * dp), bh = 110 * dp, bx = (w - bw) / 2, by = top + 20 * dp;
             boolean pb = x[1] > 0.5f;
-            p.setColor(Color.argb(225, 20, 26, 32));
-            cv.drawRoundRect(new RectF(bx, by, bx + bw, by + bh), 16 * dp, 16 * dp, p);
-            p.setColor(pb ? AMBER : GREEN);
-            cv.drawRoundRect(new RectF(bx, by, bx + bw, by + 6 * dp), 3 * dp, 3 * dp, p);
+            panel(cv, p, bx, by, bx + bw, by + bh, 16 * dp, pb ? YELLOW : ORANGE, dp);
+            p.setTypeface(display(getContext()));
             p.setTextAlign(Paint.Align.CENTER);
             p.setTextSize(15 * dp);
             p.setColor(MUTED);
             cv.drawText(MainActivity.modeLabel(mode).toUpperCase(Locale.US) + (pb ? "  ·  NEW BEST" : ""), w / 2, by + 32 * dp, p);
-            p.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
-            p.setTextSize(40 * dp);
-            p.setColor(pb ? AMBER : Color.WHITE);
+            p.setTextSize(36 * dp);
+            p.setColor(pb ? YELLOW : ORANGE);
             cv.drawText(MainActivity.fmtScore(mode, x[0]), w / 2, by + 78 * dp, p);
             p.setTypeface(Typeface.DEFAULT);
             p.setTextSize(13 * dp);
@@ -301,7 +321,7 @@ public class SpotterView extends View {
 
     private void drawGateLabel(Canvas canvas, Gate gate, float[] point, float scale, float dp,
                                float top, List<RectF> occupied) {
-        p.setColor(gate.next ? AMBER : 0xFFE7E5DD);
+        p.setColor(gate.next ? ORANGE : Color.WHITE);
         float gap = gateLabelGap(gate, scale, dp) + 3 * dp;
         String number = Integer.toString(gate.num);
         if (!drawMarkerLabel(canvas, number + " · " + Math.round(gate.h * 3.28084f) + " ft",

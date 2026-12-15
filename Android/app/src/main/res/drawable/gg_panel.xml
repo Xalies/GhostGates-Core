@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<drawable xmlns:app="http://schemas.android.com/apk/res-auto" class="com.xalies.ghostgates.CutDrawable"
+    app:cutFill="@color/gg_panel"
+    app:cutLine="@color/gg_accent_line"
+    app:cutSize="16dp" />

@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createFrameReader } from './g3cap.js';
+import { coreRelease, createArState, deploy, prepareGogglesDisplay, readArState, sendCourses, softwareUpdates, startAr, whyFailed } from './goggles-ar.js';
 import { dumlInterfaceDriver, installWinUsb } from './goggles-driver.js';
 import { selinuxPermissive, sendRoot } from './goggles-root.js';
 
@@ -19,6 +20,11 @@ const LOCAL_CAPTURE = [
   fileURLToPath(new URL('../../Goggles/out/g3cap-pc', import.meta.url)),
   ...(process.resourcesPath ? [join(process.resourcesPath, 'goggles', 'g3cap-pc')] : []),
 ].find(path => existsSync(path)) ?? fileURLToPath(new URL('../../Goggles/out/g3cap-pc', import.meta.url));
+// the folder with GhostGates itself for the goggles, the same two places
+const LOCAL_AR = [
+  fileURLToPath(new URL('../../Goggles/out', import.meta.url)),
+  ...(process.resourcesPath ? [join(process.resourcesPath, 'goggles')] : []),
+].find(path => existsSync(join(path, 'ghostgates'))) ?? fileURLToPath(new URL('../../Goggles/out', import.meta.url));
 // a mode's name for `ghostgates cmd mode` (the goggles say if it has no such mode): one plain word, nothing a shell reads
 const MODE = /^[a-z]{1,16}$/;
 const COMMANDS = new Map([
@@ -56,9 +62,9 @@ const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT,
   process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Android', 'Sdk')];
 const adb = process.env.GHOSTGATES_ADB || sdk.filter(Boolean).map(dir => join(dir, 'platform-tools', exe)).find(existsSync) || exe;
 
-async function runAdb(args) {
+async function runAdb(args, timeout = 7000) {
   try {
-    const { stdout } = await runFile(adb, args, { timeout: 7000, windowsHide: true, maxBuffer: 256 * 1024 });
+    const { stdout } = await runFile(adb, args, { timeout, windowsHide: true, maxBuffer: 256 * 1024 });
     return stdout.trim();
   } catch (error) {
     if (error.code === 'ENOENT') throw new Error('ADB was not found. Install Android Platform Tools or set GHOSTGATES_ADB.');
@@ -67,10 +73,11 @@ async function runAdb(args) {
   }
 }
 
-export function createGoggles() {
+export function createGoggles(coreVersion = null) {
   let devices = new Map();
   let stream;
   let liveRequest = 0;
+  const ar = createArState();
 
   function target(serial) {
     if (typeof serial !== 'string' || devices.get(serial)?.state !== 'device') {
@@ -103,6 +110,7 @@ export function createGoggles() {
 
   async function installCapture(args) {
     const staging = `${PC_CAPTURE}.${randomUUID()}.upload`;
+    await prepareGogglesDisplay((command, timeout) => runAdb([...args, ...command], timeout));
     await runAdb([...args, 'shell', 'mkdir', '-p', DIR]);
     try {
       await runAdb([...args, 'push', LOCAL_CAPTURE, staging]);
@@ -123,12 +131,24 @@ export function createGoggles() {
     return null;
   }
 
-  async function enableAdb(logPath) {
+  /** a line in goggles.log; the console too */
+  function logTo(logPath) {
     mkdirSync(dirname(logPath), { recursive: true });
-    const log = line => {
-      console.log('[goggles-root]', line);
+    return line => {
+      console.log('[goggles]', line);
       appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
     };
+  }
+
+  /** adb for the goggles that are plugged in and rooted */
+  async function connected() {
+    const found = (await list()).find(device => device.isGoggles3 && device.state === 'device');
+    if (!found) throw new Error('No goggles connected.');
+    return (args, timeout) => runAdb(['-s', found.serial, ...args], timeout);
+  }
+
+  async function enableAdb(logPath) {
+    const log = logTo(logPath);
     log('enable ADB requested');
     if (process.platform === 'win32') {
       const driver = await dumlInterfaceDriver().catch(() => null);
@@ -145,22 +165,58 @@ export function createGoggles() {
       : 'ADB enabled, but SELinux is still enforcing on this firmware. Streaming may not start.';
   }
 
+  async function list() {
+    const output = await runAdb(['devices', '-l']);
+    devices = new Map();
+    for (const line of output.split('\n').slice(1)) {
+      const [serial, state, ...info] = line.trim().split(/\s+/);
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,255}$/.test(serial) || !state) continue;
+      const model = info.find(field => field.startsWith('model:'))?.slice(6).replaceAll('_', ' ');
+      const isGoggles3 = info.some(field => field === 'product:e3t_zv902' || field === 'device:e3t_zv902')
+        || /goggles\s*3/i.test(model ?? '');
+      const label = isGoggles3 ? 'DJI Goggles 3' : model || serial;
+      devices.set(serial, { serial, state, label, isGoggles3 });
+    }
+    return [...devices.values()];
+  }
+
   return {
     usbStatus,
     enableAdb,
-    async list() {
-      const output = await runAdb(['devices', '-l']);
-      devices = new Map();
-      for (const line of output.split('\n').slice(1)) {
-        const [serial, state, ...info] = line.trim().split(/\s+/);
-        if (!/^[A-Za-z0-9][A-Za-z0-9._:%-]{0,255}$/.test(serial) || !state) continue;
-        const model = info.find(field => field.startsWith('model:'))?.slice(6).replaceAll('_', ' ');
-        const isGoggles3 = info.some(field => field === 'product:e3t_zv902' || field === 'device:e3t_zv902')
-          || /goggles\s*3/i.test(model ?? '');
-        const label = isGoggles3 ? 'DJI Goggles 3' : model || serial;
-        devices.set(serial, { serial, state, label, isGoggles3 });
-      }
-      return [...devices.values()];
+    list,
+    /** what AR is doing there: idle, starting, running, stopping, or failed (once) and why */
+    async arState(logPath) {
+      const adbFor = await connected(), state = await readArState(adbFor, ar);
+      return { state, why: state === 'failed' ? await whyFailed(adbFor, logTo(logPath)) : '' };
+    },
+    /** GhostGates and the courses to the goggles. While AR is up it stays as it is, and takes over the course it has laid out. */
+    async sync(courses, logPath) {
+      const log = logTo(logPath), adbFor = await connected();
+      const off = ['idle', 'failed'].includes(await readArState(adbFor, ar));
+      log(`sync: ${Array.isArray(courses) ? courses.length : 0} courses, AR ${off ? 'off' : 'on'}`);
+      try {
+        if (off) await deploy(adbFor, LOCAL_AR, log, DIR, coreRelease(LOCAL_AR, coreVersion));
+        const result = await sendCourses(adbFor, courses, log);
+        if (!off) await adbFor(['shell', `${DIR}/ghostgates cmd refresh`], 15_000).catch(error => log(`course update: ${error.message}`));
+        return result;
+      } catch (error) { log(`sync failed: ${error.message}`); throw error; }
+    },
+    async startAr(logPath) {
+      const log = logTo(logPath);
+      log('Start AR');
+      try { await startAr(await connected(), ar, log); }
+      catch (error) { log(`AR did not start: ${error.message}`); throw error; }
+    },
+    updatesAvailable() {
+      return Boolean(coreRelease(LOCAL_AR, coreVersion)?.signed);
+    },
+    async softwareUpdates(logPath) {
+      const log = logTo(logPath);
+      const release = coreRelease(LOCAL_AR, coreVersion);
+      if (!release?.signed) throw new Error('Software Updates needs a signed Core release.');
+      log('Software Updates');
+      try { await softwareUpdates(await connected(), ar, LOCAL_AR, release, log); }
+      catch (error) { log(`Software Updates failed: ${error.message}`); throw error; }
     },
     check,
     command(serial, action, mode) {

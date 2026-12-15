@@ -7,6 +7,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
@@ -22,6 +23,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
@@ -67,16 +69,15 @@ public class MainActivity extends AppCompatActivity {
     static final String ACTION_PERM = "com.xalies.ghostgates.USB_PERMISSION";
     static final int AR_SECS = 0; // no time limit: AR runs until QUIT AR in the goggles menu (or Stop here)
     static final String CMD = Goggles.DIR + "/ghostgates cmd ";
-    static final int[] LAPS = {1, 3, 5, 10};
 
     private ActivityMainBinding binding;
     private UsbManager usb;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SpotterView map;
-    private enum Panel { CLOSED, MENU, MODE, COURSES, GATES, RECORDS, LOGS }
+    private enum Panel { CLOSED, MENU, COURSES, GATES, RECORDS, LOGS }
     private Panel panel = Panel.CLOSED;
     private boolean fromMenu;             // the open page was reached through the menu: back goes there
-    private boolean commandsAvailable, runInProgress;
+    private boolean commandsAvailable, courseMode;
 
     private final OnBackPressedCallback cockpitBack = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() {
@@ -89,6 +90,7 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean fetchingTrack;
     private ActivityResultLauncher<String[]> openTrack;
     private volatile boolean alive, busy, startAfterPermission;
+    private boolean openingUpdates;
 
     // Start AR / Stop AR (see ArState)
     private volatile ArState ar = ArState.IDLE;
@@ -103,15 +105,7 @@ public class MainActivity extends AppCompatActivity {
     private AdbUsb adb;
     private UsbDeviceConnection conn;
 
-    private volatile String uiMode = "free";
-    private volatile int uiLaps = 3;
-    private final java.util.Map<String, Integer> uiOpt = new java.util.concurrent.ConcurrentHashMap<>(); // an add-on mode's choice
-    private final java.util.Map<Integer, String> chipModes = new java.util.HashMap<>(); // the add-on modes' buttons
-    private boolean fillingOpts;          // the add-on mode's choices are being put up: not a choice of the user's
-    private boolean pointRoute;           // the goggles fly the gates another way (an add-on's route, see Addons.Route)
     private String pollError;             // the status poll's last error, so each one is logged once
-    private volatile long userChangeAt;   // a mode the user just picked wins over the goggles' for a moment
-    private boolean syncing;              // the UI is being set from the goggles: don't send it back
 
     private final BroadcastReceiver usbRx = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
@@ -147,6 +141,9 @@ public class MainActivity extends AppCompatActivity {
         liveHere.setVisibility(View.GONE);
         binding.contentArea.addView(liveHere, 1, new FrameLayout.LayoutParams(-1, -1));
 
+        arrange();
+        binding.contentArea.addOnLayoutChangeListener((v, l, t, r, bo, ol, ot, or, ob) -> { if (r - l != or - ol) ui.post(this::fitWidth); });
+
         binding.btnStart.setOnClickListener(v -> startAr());
         binding.btnStop.setOnClickListener(v -> {
             stopAskedAt = SystemClock.uptimeMillis();
@@ -156,68 +153,35 @@ public class MainActivity extends AppCompatActivity {
         });
         binding.btnDropHere.setOnClickListener(v -> run(CMD + "drop 0"));
         binding.btnDrop15.setOnClickListener(v -> run(CMD + "drop 15"));
-        binding.btnClear.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.clear_course_title)
+        binding.btnClear.setOnClickListener(v -> dialog(R.string.clear_course_title)
                 .setMessage(R.string.clear_course_msg)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.clear_course, (d, w) -> run(CMD + "clear"))
                 .show());
-        binding.btnRunStart.setOnClickListener(v -> run(CMD + "start"));
-        binding.btnRunAbort.setOnClickListener(v -> run(CMD + "abort"));
         binding.btnMenu.setOnClickListener(v -> showPanel(panel == Panel.MENU ? Panel.CLOSED : Panel.MENU));
         binding.btnCourses.setOnClickListener(v -> {
             boolean open = panel == Panel.COURSES;
             fromMenu = false;
             showPanel(open ? Panel.CLOSED : Panel.COURSES);
         });
-        menuRow(binding.menuMode, R.string.setup_panel_title, Panel.MODE);
         menuRow(binding.menuCourses, R.string.section_courses, Panel.COURSES);
         menuRow(binding.menuGates, R.string.section_course, Panel.GATES);
         menuRow(binding.menuRecords, R.string.section_records, Panel.RECORDS);
+        if (CoreUpdates.available(getAssets())) {
+            binding.menuUpdates.rowTitle.setText(R.string.software_updates);
+            binding.menuUpdates.getRoot().setVisibility(View.VISIBLE);
+            binding.menuUpdates.getRoot().setOnClickListener(v -> openUpdates());
+        }
         menuRow(binding.menuLogs, R.string.log, Panel.LOGS);
         binding.btnPanelBack.setOnClickListener(v -> showPanel(Panel.MENU));
         binding.btnPanelClose.setOnClickListener(v -> showPanel(Panel.CLOSED));
         binding.panelOutside.setOnClickListener(v -> showPanel(Panel.CLOSED));
-        binding.btnResetRecords.setOnClickListener(v -> new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.reset_records_title)
+        binding.btnResetRecords.setOnClickListener(v -> dialog(R.string.reset_records_title)
                 .setMessage(R.string.reset_records_msg)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.reset_records, (d, w) -> { run(CMD + "resetbest"); resultsDirty = true; })
                 .show());
 
-        for (Addons.Mode am : Addons.MODES) { // the add-on modes' buttons, after the Core ones
-            com.google.android.material.chip.Chip chip = (com.google.android.material.chip.Chip)
-                    getLayoutInflater().inflate(R.layout.mode_chip, binding.modeGroup, false);
-            chip.setId(View.generateViewId());
-            chip.setText(am.label);
-            chipModes.put(chip.getId(), am.id);
-            binding.modeGroup.addView(chip);
-        }
-        binding.modeGroup.setOnCheckedStateChangeListener((g, ids) -> {
-            if (ids.isEmpty()) return;
-            String m = modeForChip(ids.get(0));
-            uiMode = m;
-            showMode(m);
-            if (syncing) return;
-            userChangeAt = SystemClock.uptimeMillis();
-            if (commandsAvailable) sendMode();
-        });
-        binding.lapsGroup.addOnButtonCheckedListener((g, id, checked) -> {
-            if (!checked) return;
-            for (int i = 0; i < LAPS.length; i++) if (lapButtons()[i].getId() == id) uiLaps = LAPS[i];
-            if (syncing) return;
-            userChangeAt = SystemClock.uptimeMillis();
-            if (commandsAvailable && "race".equals(uiMode)) sendMode();
-        });
-        binding.optGroup.setOnCheckedStateChangeListener((g, ids) -> {
-            if (ids.isEmpty() || fillingOpts) return;
-            uiOpt.put(uiMode, g.indexOfChild(g.findViewById(ids.get(0))));
-            if (syncing) return;
-            updateMenu();
-            userChangeAt = SystemClock.uptimeMillis();
-            if (commandsAvailable) sendMode();
-        });
-        showMode(uiMode);
         showResults(new ArrayList<>());
 
         openTrack = registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
@@ -248,6 +212,63 @@ public class MainActivity extends AppCompatActivity {
         ContextCompat.registerReceiver(this, usbRx, f, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
+    /** the phone was turned: AR's start, the live view and the open page go on as they were */
+    @Override public void onConfigurationChanged(Configuration c) {
+        super.onConfigurationChanged(c);
+        arrange();
+    }
+
+    private boolean upright() { return getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT; }
+
+    /** upright, the status text and the buttons are at the bottom, big; on its side everything is in the one top bar */
+    private void arrange() {
+        boolean up = upright();
+        LinearLayout bar = up ? binding.bottomRow : binding.topBar;
+        for (View v : new View[] {binding.statusText, binding.btnCourses, binding.btnStart, binding.btnStop})
+            ((ViewGroup) v.getParent()).removeView(v);
+        if (up) {
+            binding.bottomBar.addView(binding.statusText, 0, barPart(-1, -2, 0, 4));
+            bar.addView(binding.btnCourses, barPart(0, 64, 1, 0));
+        } else {
+            bar.addView(binding.statusText, barPart(0, -2, 1, 10));
+            bar.addView(binding.btnCourses, barPart(-2, 48, 0, 4));
+        }
+        bar.addView(binding.btnStart, barPart(up ? 0 : -2, up ? 64 : 48, up ? 1.8f : 0, 8));
+        bar.addView(binding.btnStop, barPart(up ? 0 : -2, up ? 64 : 48, up ? 1 : 0, 8));
+        binding.btnStart.setTextSize(up ? 17 : 13);
+        binding.statusText.setTextSize(up ? 15 : 13);
+        binding.statusText.setMaxLines(up ? 4 : 2);
+        binding.barGap.setVisibility(up ? View.VISIBLE : View.GONE);
+        binding.bottomBar.setVisibility(up ? View.VISIBLE : View.GONE);
+        showStatusText();
+    }
+
+    /** sizes in dp (-1: all the room, -2: as much as it needs) */
+    private LinearLayout.LayoutParams barPart(int width, int height, float weight, int startMargin) {
+        float dp = getResources().getDisplayMetrics().density;
+        var p = new LinearLayout.LayoutParams(width, height > 0 ? Math.round(height * dp) : height, weight);
+        p.setMarginStart(Math.round(startMargin * dp));
+        return p;
+    }
+
+    private void showStatusText() { // empty, it only keeps the buttons of the one bar on the right
+        binding.statusText.setVisibility(binding.statusText.length() > 0 ? View.VISIBLE : upright() ? View.GONE : View.INVISIBLE);
+    }
+
+    /** the menu's panel and the message card, as wide as the screen has room for */
+    private void fitWidth() {
+        float dp = getResources().getDisplayMetrics().density;
+        int width = binding.contentArea.getWidth();
+        setWidth(binding.toolsPanel, upright() ? width : Math.min(Math.round(360 * dp), Math.round(width * 0.6f)));
+        setWidth(binding.messageCard, Math.min(Math.round(440 * dp), width - Math.round(32 * dp)));
+    }
+
+    private static void setWidth(View v, int width) {
+        var p = v.getLayoutParams();
+        p.width = width;
+        v.setLayoutParams(p);
+    }
+
     @Override protected void onResume() {
         super.onResume();
         alive = true;
@@ -270,85 +291,6 @@ public class MainActivity extends AppCompatActivity {
         } else if (liveHere != null && liveHere.getVisibility() == View.VISIBLE) {
             startLive(liveHere);
         }
-    }
-
-    // ---------------------------------------------------------------- modes
-
-    private String modeForChip(int id) {
-        if (id == R.id.mode_train) return "train";
-        if (id == R.id.mode_race) return "race";
-        if (id == R.id.mode_rings) return "rings";
-        String m = chipModes.get(id);
-        return m != null ? m : "free";
-    }
-
-    private int chipForMode(String m) {
-        switch (m) {
-            case "train": return R.id.mode_train;
-            case "race": return R.id.mode_race;
-            case "rings": return R.id.mode_rings;
-            default:
-                for (java.util.Map.Entry<Integer, String> e : chipModes.entrySet()) if (e.getValue().equals(m)) return e.getKey();
-                return R.id.mode_free;
-        }
-    }
-
-    /** an add-on mode's choice (index in its list) */
-    private int opt(String m) {
-        Addons.Mode am = Addons.mode(m);
-        Integer o = uiOpt.get(m);
-        return o != null ? o : am != null ? am.defaultOpt() : 0;
-    }
-
-    private View[] lapButtons() {
-        return new View[] {binding.laps1, binding.laps3, binding.laps5, binding.laps10};
-    }
-
-    /** Controls for the selected mode. */
-    private void showMode(String m) {
-        Addons.Mode am = Addons.mode(m);
-        int desc;
-        switch (m) {
-            case "train": desc = R.string.desc_train; break;
-            case "race": desc = R.string.desc_race; break;
-            case "rings": desc = R.string.desc_rings; break;
-            default: desc = am != null ? am.desc : R.string.desc_free; break;
-        }
-        boolean train = m.equals("train"), race = m.equals("race");
-        // no controller button is used (the RC buttons all do something else); the goggles menu is the in-flight control
-        binding.modeDesc.setText(getString(desc) + (race && Addons.route != null ? Addons.route.raceNote() : ""));
-        binding.runHint.setText(R.string.run_hint);
-        binding.raceOpts.setVisibility(race && !pointRoute ? View.VISIBLE : View.GONE);
-        showOpts(am);
-        binding.btnRunStart.setText(train ? R.string.reset_lap : R.string.start_run);
-        binding.btnRunAbort.setVisibility(train ? View.GONE : View.VISIBLE);
-        updateSessionControls();
-        updateMenu();
-    }
-
-    /** an add-on mode's own list (shapes, levels...) as buttons under the modes */
-    private void showOpts(Addons.Mode am) {
-        String[] labels = am != null ? am.optLabels() : new String[0];
-        binding.optGroup.setVisibility(labels.length > 0 ? View.VISIBLE : View.GONE);
-        fillingOpts = true;
-        binding.optGroup.removeAllViews();
-        binding.optGroup.setContentDescription(am != null ? am.optSection() : "");
-        for (String l : labels) {
-            View chip = getLayoutInflater().inflate(R.layout.mode_chip, binding.optGroup, false);
-            chip.setId(View.generateViewId());
-            ((TextView) chip).setText(l);
-            binding.optGroup.addView(chip);
-        }
-        if (labels.length > 0) binding.optGroup.check(binding.optGroup.getChildAt(Math.min(opt(am.id), labels.length - 1)).getId());
-        fillingOpts = false;
-    }
-
-    private void sendMode() {
-        String m = uiMode;
-        Addons.Mode am = Addons.mode(m);
-        String[] ids = am != null ? am.optIds() : new String[0];
-        int o = opt(m);
-        run(CMD + "mode " + m + ("race".equals(m) ? " " + uiLaps : o >= 0 && o < ids.length ? " " + ids[o] : ""));
     }
 
     // ---------------------------------------------------------------- live view
@@ -392,8 +334,7 @@ public class MainActivity extends AppCompatActivity {
                 v.setLog(this::log);
                 synchronized (adbLock) {
                     sh("true", 3000);
-                    Goggles.ensure(adb, getAssets(), "g3vidhook.so");
-                    Goggles.ensure(adb, getAssets(), "g3vid.sh");
+                    Goggles.ensureLive(adb, getAssets());
                     // Only ghostgates.sh turns the video hook on, at AR start, and it stays on. Starting it here could
                     // blank the goggles' video for ~2 s mid-flight, so live view just waits for it.
                     String st = sh("sh " + Goggles.DIR + "/g3vid.sh status", 5000);
@@ -419,6 +360,10 @@ public class MainActivity extends AppCompatActivity {
                     sleepMs(1);
                 }
             } catch (NoHook e) {
+                sleepMs(2000);
+            } catch (CoreUpdates.Busy e) {
+                v.clear();
+                v.setNote(e.getMessage());
                 sleepMs(2000);
             } catch (java.io.IOException e) {
                 String m = String.valueOf(e.getMessage());
@@ -520,7 +465,7 @@ public class MainActivity extends AppCompatActivity {
                 case NONE: {
                     line = getString(R.string.connect_instruction);
                     chip = getString(R.string.not_connected);
-                    chipColor = R.color.bg_card;
+                    chipColor = R.color.gg_line;
                     StringBuilder otherUsb = new StringBuilder();
                     if (usb != null) {
                         for (UsbDevice device : usb.getDeviceList().values()) {
@@ -535,12 +480,12 @@ public class MainActivity extends AppCompatActivity {
                 case NO_PERMISSION:
                     line = "Goggles found. Allow USB access to go on.";
                     chip = "USB access";
-                    chipColor = R.color.accent_amber;
+                    chipColor = R.color.gg_near;
                     break;
                 case STOCK:
                     line = "Start AR roots the goggles first (until they restart).";
                     chip = "Connected";
-                    chipColor = R.color.accent_blue;
+                    chipColor = R.color.gg_target;
                     break;
                 default:
                     try {
@@ -551,7 +496,7 @@ public class MainActivity extends AppCompatActivity {
                         status = parts.length > 2 ? parts[2] : "";
                         line = "Ready to start AR.";
                         chip = "Connected";
-                        chipColor = R.color.accent_blue;
+                        chipColor = R.color.gg_target;
                         boolean done = status.contains("\nX ");
                         if (resultsDirty || n % 10 == 0 || (done && !hadDone)) {
                             results = lines(sh("tail -n 8 " + Goggles.DIR + "/results.txt 2>/dev/null", 3000));
@@ -564,7 +509,7 @@ public class MainActivity extends AppCompatActivity {
                         answered = false;
                         line = "Goggles: " + e.getMessage();
                         chip = "Error";
-                        chipColor = R.color.accent_red;
+                        chipColor = R.color.gg_bad;
                         if (!line.equals(pollError)) log("status poll failed: " + e.getMessage()); // once per new error
                         pollError = line;
                     }
@@ -574,30 +519,29 @@ public class MainActivity extends AppCompatActivity {
             else if (failingSince < 0) failingSince = SystemClock.uptimeMillis();
             // one unanswered look says nothing about AR: what it was still holds for a few seconds
             final ArState now = !answered && !busy && SystemClock.uptimeMillis() - failingSince < 8000 ? ar : arState(running, phase, answered, state);
-            if (now == ArState.RUNNING && !wasRunning && state == Usb.ADB && !"free".equals(uiMode)) sendMode(); // ghostgates starts in free
             wasRunning = now == ArState.RUNNING;
             switch (now) {
                 case STARTING:
                     line = ""; // the card says it
                     chip = getString(R.string.starting);
-                    chipColor = R.color.status_busy;
+                    chipColor = R.color.gg_near;
                     break;
                 case STOPPING:
                     line = "";
                     chip = getString(R.string.stopping);
-                    chipColor = R.color.status_busy;
+                    chipColor = R.color.gg_near;
                     break;
                 case RUNNING:
                     if (!answered) break;
                     line = "";
                     chip = "AR running";
-                    chipColor = R.color.accent_green;
+                    chipColor = R.color.gg_good;
                     break;
                 default:
                     if (problem != null && state != Usb.NO_PERMISSION) {
                         line = getString(R.string.start_failed, problem);
                         chip = "Not started";
-                        chipColor = R.color.accent_red;
+                        chipColor = R.color.gg_bad;
                     }
             }
             if (now != ArState.RUNNING) status = ""; // a file left from an earlier run: its gates are not out now
@@ -605,12 +549,12 @@ public class MainActivity extends AppCompatActivity {
             final int cc = chipColor;
             final List<String> res = results;
             ui.post(() -> {
-                if (!l.contentEquals(binding.statusText.getText())) binding.statusText.setText(l);
+                if (!l.contentEquals(binding.statusText.getText())) { binding.statusText.setText(l); showStatusText(); }
                 showCard(now);
                 binding.connChip.setText(c);
                 // the button already says Starting… or Stopping…; the steps get the room
                 binding.connChip.setVisibility(now == ArState.STARTING || now == ArState.STOPPING ? View.GONE : View.VISIBLE);
-                binding.connChip.setChipBackgroundColor(ColorStateList.valueOf(ContextCompat.getColor(this, cc)));
+                binding.connChip.setChipStrokeColor(ColorStateList.valueOf(ContextCompat.getColor(this, cc)));
                 applyStatus(st);
                 applyConnectionControls(state, now);
                 updateMenu();
@@ -708,24 +652,20 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** after the mode's name: the race's laps (or its route), an add-on mode's choice */
-    private String modeDetail(String m, int n) {
-        if ("race".equals(m)) return " · " + (pointRoute ? Addons.route.raceDetail() : n + (n == 1 ? " lap" : " laps"));
-        Addons.Mode am = Addons.mode(m);
-        return am != null ? am.detail(n - 1) : "";
-    }
-
-    /** The goggles' status file: course size, the mode's record, and the goggles' mode if it changed. */
+    /** Course actions and records follow the current status from the goggles. */
     private void applyStatus(String status) {
         String mode = null;
-        int run = 0, laps = 0, gates = 0;
+        String difficulty = "";
+        int option = 0, gates = 0;
         float best = -1;
-        boolean point = false;
+        boolean point = false, instrumentsOnly = false;
         for (String ln : status.split("\n")) {
             String[] f = ln.trim().split("\\s+");
             try {
                 switch (f[0]) {
-                    case "M": mode = f[1]; run = Integer.parseInt(f[2]); laps = Integer.parseInt(f[3]); break;
+                    case "M": mode = f[1]; option = Integer.parseInt(f[3]); break;
+                    case "I": instrumentsOnly = "1".equals(f[1]); break;
+                    case "LEVEL": difficulty = f[1]; break;
                     case "G": gates++; break;
                     case "V": point = Addons.route != null && "point".equals(f[1]); break;
                     case "B": best = Float.parseFloat(f[1]); break;
@@ -734,35 +674,23 @@ public class MainActivity extends AppCompatActivity {
             } catch (RuntimeException ignored) { }
         }
         gatesOut = gates;
-        if (pointRoute != point) {
-            pointRoute = point;
-            showMode(uiMode);
+        courseMode = instrumentsOnly || "free".equals(mode) || "train".equals(mode) || "race".equals(mode);
+        binding.courseInfo.setText(instrumentsOnly ? "Flight instruments only. No gates placed."
+                : gates == 0 ? "No gates out on the goggles." : gates == 1 ? "1 gate out on the goggles." : gates + " gates out on the goggles.");
+        boolean active = mode != null && !instrumentsOnly;
+        binding.pbText.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (!active) {
+            binding.pbText.setText("");
+            return;
         }
-        binding.courseInfo.setText(gates == 0 ? "No gates out on the goggles." : gates == 1 ? "1 gate out on the goggles." : gates + " gates out on the goggles.");
-        boolean settled = SystemClock.uptimeMillis() - userChangeAt > 3000;
-        if (mode != null && settled) {
-            syncing = true;
-            if (!mode.equals(uiMode)) binding.modeGroup.check(chipForMode(mode));
-            Addons.Mode am = Addons.mode(mode);
-            if (am != null && laps >= 1 && laps <= am.optIds().length && laps - 1 != opt(mode)) {
-                uiOpt.put(mode, laps - 1);
-                if (mode.equals(uiMode)) showOpts(am);
-            }
-            if ("race".equals(mode) && !point && laps != uiLaps)
-                for (int i = 0; i < LAPS.length; i++) if (LAPS[i] == laps) binding.lapsGroup.check(lapButtons()[i].getId());
-            syncing = false;
-        }
-        String m = uiMode;
-        int rl = mode != null && laps > 0 ? laps : uiLaps;
-        Addons.Mode am = Addons.mode(m);
-        String label = m.equals("free") || m.equals("train") ? "Best lap" : m.equals("race") ? "Record, " + rl + (rl == 1 ? " lap" : " laps")
-                : am != null ? am.record(opt(m)) : "Best";
-        String routeLabel = point ? Addons.route.record(m) : null;
+        Addons.Mode am = Addons.mode(mode);
+        String label = mode.equals("free") || mode.equals("train") ? "Best lap"
+                : mode.equals("race") ? "Record, " + option + (option == 1 ? " lap" : " laps")
+                : am != null ? am.record(option - 1) : "Best";
+        String routeLabel = point ? Addons.route.record(mode) : null;
         if (routeLabel != null) label = routeLabel;
-        binding.pbText.setText(label + ": " + (best > 0 ? fmtScore(m, best) : "–"));
-        boolean going = run == 1 || run == 2;
-        runInProgress = going;
-        if (!m.equals("train")) binding.btnRunStart.setText(going ? R.string.restart_run : R.string.start_run);
+        if ("race".equals(mode) && !difficulty.isEmpty()) label += " · " + difficulty;
+        binding.pbText.setText(label + ": " + (best > 0 ? fmtScore(mode, best) : "–"));
     }
 
     private void applyConnectionControls(Usb state, ArState now) {
@@ -770,7 +698,8 @@ public class MainActivity extends AppCompatActivity {
         commandsAvailable = running;
         // one button at a time, and never Start AR while AR is on its way up or down
         binding.btnStart.setVisibility(running || stopping ? View.GONE : View.VISIBLE);
-        binding.btnStart.setEnabled(now == ArState.IDLE && state != Usb.NONE);
+        binding.btnStart.setEnabled(now == ArState.IDLE && state != Usb.NONE && !openingUpdates);
+        binding.menuUpdates.getRoot().setEnabled(!openingUpdates);
         binding.btnStart.setText(starting ? R.string.starting : state == Usb.NO_PERMISSION ? R.string.usb_access : R.string.start_ar);
         binding.btnStop.setVisibility(running || stopping ? View.VISIBLE : View.GONE);
         binding.btnStop.setEnabled(running);
@@ -782,17 +711,11 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateSessionControls() {
-        boolean courseMode = "free".equals(uiMode) || "train".equals(uiMode) || "race".equals(uiMode);
         binding.btnDropHere.setEnabled(commandsAvailable && courseMode);
         binding.btnDrop15.setEnabled(commandsAvailable && courseMode);
         binding.btnClear.setEnabled(commandsAvailable && courseMode);
         binding.btnTrackPlace.setVisibility(commandsAvailable && courseMode && track != null ? View.VISIBLE : View.GONE);
-        boolean runs = commandsAvailable && !"free".equals(uiMode);
-        binding.runControls.setVisibility(runs ? View.VISIBLE : View.GONE);
-        binding.btnCourses.setVisibility(runs ? View.GONE : View.VISIBLE); // the run needs the room
         binding.btnResetRecords.setEnabled(commandsAvailable);
-        binding.btnRunStart.setEnabled(commandsAvailable);
-        binding.btnRunAbort.setEnabled(commandsAvailable && runInProgress);
     }
 
     /** results.txt lines, oldest first: session mode score best top_kmh n x1..xn */
@@ -816,6 +739,7 @@ public class MainActivity extends AppCompatActivity {
                 Addons.Mode am = Addons.mode(f[1]);
                 String label = modeLabel(f[1]) + ("race".equals(f[1]) ? " · " + f[5] + (f[5].equals("1") ? " lap" : " laps")
                         : am != null ? am.detail(Integer.parseInt(f[5]) - 1) : "");
+                if ("race".equals(f[1]) && f[f.length - 1].matches("EASY|NORMAL|ACE")) label += " · " + f[f.length - 1];
                 boolean pb = "1".equals(f[3]);
                 list.addView(resultRow(when + "   " + label, fmtScore(f[1], Float.parseFloat(f[2])) + (pb ? "  ★" : ""), pb));
                 if (++shown == 6) break;
@@ -824,7 +748,7 @@ public class MainActivity extends AppCompatActivity {
         if (shown == 0) {
             TextView t = new TextView(this);
             t.setText(R.string.no_results);
-            t.setTextColor(ContextCompat.getColor(this, R.color.text_muted));
+            t.setTextColor(ContextCompat.getColor(this, R.color.gg_muted));
             t.setTextSize(13);
             list.addView(t);
         }
@@ -837,11 +761,12 @@ public class MainActivity extends AppCompatActivity {
         TextView a = new TextView(this), b = new TextView(this);
         a.setText(left);
         a.setTextSize(13);
-        a.setTextColor(ContextCompat.getColor(this, R.color.text_secondary));
+        a.setTextColor(ContextCompat.getColor(this, R.color.gg_muted));
         b.setText(right);
         b.setTextSize(14);
+        b.setTypeface(SpotterView.display(this));
         b.setGravity(Gravity.END);
-        b.setTextColor(ContextCompat.getColor(this, pb ? R.color.hold_amber : R.color.text_primary));
+        b.setTextColor(ContextCompat.getColor(this, pb ? R.color.gg_best : R.color.gg_ink));
         row.addView(a, new LinearLayout.LayoutParams(0, -2, 1));
         row.addView(b, new LinearLayout.LayoutParams(-2, -2));
         return row;
@@ -860,7 +785,46 @@ public class MainActivity extends AppCompatActivity {
         log("AR did not start: " + why);
     }
 
+    /** Open the standalone goggles menu only after normal USB setup, while AR is stopped. */
+    private void openUpdates() {
+        if (openingUpdates) return;
+        if (busy || ar != ArState.IDLE) {
+            snack("Stop AR before opening Software Updates.", false);
+            return;
+        }
+        if (usbState() != Usb.ADB) {
+            snack("Connect the goggles by USB. Start and stop AR once to finish setup.", false);
+            return;
+        }
+        openingUpdates = true;
+        applyConnectionControls(Usb.ADB, ar);
+        updateMenu();
+        new Thread(() -> {
+            String message;
+            try {
+                synchronized (adbLock) {
+                    String[] state = sh(ArState.QUERY, 5000).split("\n");
+                    if (state.length < 2 || !state[0].trim().equals("IDLE") || !ArState.phase(state[1], false).equals("-"))
+                        throw new IOException("Wait for AR to stop and try again.");
+                    CoreUpdates.open(adb, getAssets(), this::log);
+                }
+                message = "On the goggles, open … → Software Updates.";
+            } catch (Exception e) {
+                message = e.getMessage() != null ? e.getMessage() : e.toString();
+            }
+            String result = message;
+            log("Software Updates: " + result);
+            ui.post(() -> {
+                openingUpdates = false;
+                applyConnectionControls(usbState(), ar);
+                updateMenu();
+                snack(result, false);
+            });
+        }, "gg-updates").start();
+    }
+
     private void startAr() {
+        if (openingUpdates) return;
         if (busy || ar == ArState.STARTING) { log("already starting"); return; }
         UsbDevice d = Goggles.find(usb);
         if (d == null) { log("Goggles not found on USB"); return; }
@@ -1039,9 +1003,14 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** a question on a panel like the goggles' */
+    private MaterialAlertDialogBuilder dialog(int title) {
+        return new MaterialAlertDialogBuilder(this).setBackground(ContextCompat.getDrawable(this, R.drawable.gg_panel))
+                .setTitle(getString(title).toUpperCase(Locale.ROOT));
+    }
+
     private void confirmRemoveCourse(CourseLibrary.Entry e) {
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.course_delete_title)
+        dialog(R.string.course_delete_title)
                 .setMessage(getString(prefs().contains("pc_host")
                         ? R.string.course_delete_pc_msg : R.string.course_delete_msg, e.track.name))
                 .setNegativeButton(R.string.cancel, null)
@@ -1302,8 +1271,7 @@ public class MainActivity extends AppCompatActivity {
         int pad = Math.round(20 * getResources().getDisplayMetrics().density);
         box.setPadding(pad, pad / 2, pad, 0);
         box.addView(input);
-        var dialog = new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.track_pc_title)
+        var dialog = dialog(R.string.track_pc_title)
                 .setMessage(R.string.track_pc_msg)
                 .setView(box)
                 .setNegativeButton(R.string.cancel, null)
@@ -1321,8 +1289,7 @@ public class MainActivity extends AppCompatActivity {
     private void confirmPlace() {
         Track t = track;
         if (t == null) return;
-        new MaterialAlertDialogBuilder(this)
-                .setTitle(R.string.track_place_title)
+        dialog(R.string.track_place_title)
                 .setMessage(getString(t.gps != null ? R.string.track_place_gps_msg : R.string.track_place_msg, t.name, t.gates.size()))
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.track_place, (d, w) -> placeTrack(t))
@@ -1364,10 +1331,10 @@ public class MainActivity extends AppCompatActivity {
     /** what each page is set to, beside its name in the menu */
     private void updateMenu() {
         boolean running = ar == ArState.RUNNING;
-        binding.menuMode.rowValue.setText(modeLabel(uiMode) + modeDetail(uiMode, "race".equals(uiMode) ? uiLaps : opt(uiMode) + 1));
         binding.menuCourses.rowValue.setText(toSend && running ? "Not on the goggles yet" : courseCount == 0 ? "None" : String.valueOf(courseCount));
         binding.menuGates.rowValue.setText(!running ? "" : gatesOut == 0 ? "None out" : gatesOut + " out");
         binding.menuRecords.rowValue.setText(running ? binding.pbText.getText() : "");
+        binding.menuUpdates.rowValue.setText(openingUpdates ? "Preparing goggles…" : "");
     }
 
     private void showPanel(Panel next) {
@@ -1378,7 +1345,6 @@ public class MainActivity extends AppCompatActivity {
         binding.panelOutside.setVisibility(open);
         binding.btnPanelBack.setVisibility(fromMenu ? View.VISIBLE : View.GONE);
         binding.menuPanel.setVisibility(next == Panel.MENU ? View.VISIBLE : View.GONE);
-        binding.setupPanel.setVisibility(next == Panel.MODE ? View.VISIBLE : View.GONE);
         binding.coursesPanel.setVisibility(next == Panel.COURSES ? View.VISIBLE : View.GONE);
         binding.gatesPanel.setVisibility(next == Panel.GATES ? View.VISIBLE : View.GONE);
         binding.recordsPanel.setVisibility(next == Panel.RECORDS ? View.VISIBLE : View.GONE);
@@ -1386,7 +1352,6 @@ public class MainActivity extends AppCompatActivity {
         binding.btnCourses.setSelected(next == Panel.COURSES);
         int title = switch (next) {
             case MENU -> R.string.menu;
-            case MODE -> R.string.setup_panel_title;
             case COURSES -> R.string.section_courses;
             case GATES -> R.string.section_course;
             case RECORDS -> R.string.section_records;
@@ -1397,13 +1362,6 @@ public class MainActivity extends AppCompatActivity {
             binding.toolsTitle.setText(title);
             float dp = getResources().getDisplayMetrics().density;
             binding.toolsTitle.setPaddingRelative(Math.round(fromMenu ? 0 : 10 * dp), 0, 0, 0);
-            View root = binding.getRoot();
-            int width = root.getWidth() - root.getPaddingLeft() - root.getPaddingRight();
-            if (width > 0) {
-                var dimensions = binding.toolsPanel.getLayoutParams();
-                dimensions.width = Math.min(Math.round(360 * dp), Math.round(width * 0.6f));
-                binding.toolsPanel.setLayoutParams(dimensions);
-            }
             if (next == Panel.LOGS) binding.toolsScroll.post(() -> binding.toolsScroll.fullScroll(View.FOCUS_DOWN));
             else binding.toolsScroll.scrollTo(0, 0);
         }

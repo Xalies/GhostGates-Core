@@ -7,11 +7,14 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'nod
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { prepareGogglesDisplay } from './goggles-ar.js';
 
 const runFile = promisify(execFile);
 const G3D_PORT = 43210;
 const DEVICE_DIR = '/data/local/tmp/ghostgates';
-const DEVICE_BIN = `${DEVICE_DIR}/g3display`;
+const DEVICE_NAME = 'g3display';
+const DEVICE_BIN = `${DEVICE_DIR}/${DEVICE_NAME}`;
+const DEVICE_LOG = `${DEVICE_DIR}/${DEVICE_NAME}.log`;
 
 const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
 const sdk = [process.env.ANDROID_HOME, process.env.ANDROID_SDK_ROOT,
@@ -50,10 +53,10 @@ function openLog(path) {
   }
 }
 
-async function runAdb(args) {
+async function runAdb(args, timeout = 15000) {
   log('adb', ...args);
   try {
-    const { stdout, stderr } = await runFile(adb, args, { timeout: 15000, windowsHide: true, maxBuffer: 256 * 1024 });
+    const { stdout, stderr } = await runFile(adb, args, { timeout, windowsHide: true, maxBuffer: 256 * 1024 });
     if (stderr?.trim()) log('  stderr:', stderr.trim());
     return stdout.trim();
   } catch (error) {
@@ -77,48 +80,41 @@ export function createG3display({ logPath } = {}) {
     const local = findLocalBinary();
     if (!local) throw new Error('g3display binary not found. Run Goggles\\build.ps1 first.');
     const args = ['-s', serial];
+    await prepareGogglesDisplay((command, timeout) => runAdb([...args, ...command], timeout));
     await runAdb([...args, 'shell', `mkdir -p ${DEVICE_DIR}`]);
     await runAdb([...args, 'push', local, DEVICE_BIN]);
     await runAdb([...args, 'shell', `chmod 755 ${DEVICE_BIN}`]);
   }
 
   async function connect(serial) {
-    if (socket) throw new Error('Already connected.');
+    if (connectedSerial) throw new Error('Already connected.');
     log('connect', serial);
     const args = ['-s', serial];
-    connectedSerial = serial;
 
-    // Check if g3display is already on the device; push if not or if local is newer
-    try {
-      const result = await runAdb([...args, 'shell', `test -x ${DEVICE_BIN} && echo found`]);
-      if (result !== 'found') await pushBinary(serial);
-    } catch {
-      await pushBinary(serial);
+    if (await runAdb([...args, 'shell', `pidof ${DEVICE_NAME} 2>/dev/null || true`])) {
+      throw new Error('A PC display stream is already running on the goggles. Stop that stream first.');
     }
 
-    // Kill any previous instance
-    await runAdb([...args, 'shell', 'killall g3display 2>/dev/null; true']).catch(() => {});
+    await pushBinary(serial);
+    await runAdb([...args, 'forward', '--no-rebind', `tcp:${G3D_PORT}`, `tcp:${G3D_PORT}`]);
+    connectedSerial = serial;
 
-    // Stop dji_arhome to free plane 6
-    await runAdb([...args, 'shell', 'setprop ctl.stop dji_arhome 2>/dev/null; true']).catch(() => {});
+    await runAdb([...args, 'shell', 'setprop ctl.stop dji_arhome']);
     await new Promise(r => setTimeout(r, 300));
 
     // Start g3display with logging
     log('starting g3display on device');
-    const startCmd = `nohup ${DEVICE_BIN} -1 > ${DEVICE_DIR}/g3display.log 2>&1 &`;
+    const startCmd = `if pidof ghostgates >/dev/null 2>&1; then exit 1; fi; nohup ${DEVICE_BIN} -1 > ${DEVICE_LOG} 2>&1 &`;
     await runAdb([...args, 'shell', startCmd]);
 
     // Give it a moment to bind, then verify
     await new Promise(r => setTimeout(r, 800));
-    const procCheck = await runAdb([...args, 'shell', 'ps -A | grep g3display || echo NOT_RUNNING']).catch(() => 'check failed');
+    const procCheck = await runAdb([...args, 'shell', `pidof ${DEVICE_NAME} || echo NOT_RUNNING`]);
     log('process check:', procCheck);
     if (procCheck.includes('NOT_RUNNING')) {
-      const logOut = await runAdb([...args, 'shell', `cat ${DEVICE_DIR}/g3display.log 2>/dev/null`]).catch(() => '');
+      const logOut = await runAdb([...args, 'shell', `cat ${DEVICE_LOG} 2>/dev/null`]).catch(() => '');
       throw new Error(`g3display failed to start: ${logOut || 'no log output'}`);
     }
-
-    // Forward the TCP port
-    await runAdb([...args, 'forward', `tcp:${G3D_PORT}`, `tcp:${G3D_PORT}`]);
 
     // Connect via TCP
     log('connecting TCP to 127.0.0.1:' + G3D_PORT);
@@ -170,9 +166,9 @@ export function createG3display({ logPath } = {}) {
       }
     };
     await step('remove forward', ['forward', '--remove', `tcp:${G3D_PORT}`]);
-    await step('stop g3display', ['shell', 'killall g3display 2>/dev/null; true']);
-    await step('start dji_arhome', ['shell', 'setprop ctl.start dji_arhome 2>/dev/null; true']);
+    await step('stop g3display', ['shell', `killall ${DEVICE_NAME} 2>/dev/null; true`]);
     await new Promise(r => setTimeout(r, 500));
+    await step('start dji_arhome', ['shell', 'setprop ctl.start dji_arhome 2>/dev/null; true']);
     await step('process check', ['shell', "ps -A | grep -E 'g3display|dji_arhome' || echo NONE"]);
   }
 

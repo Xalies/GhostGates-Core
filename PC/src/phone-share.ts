@@ -18,7 +18,7 @@ export function readPhoneChanges(text: string): PhoneChanges {
   return { courses, deleted };
 }
 
-/** The Sync with phone screen. A phone on the Wi-Fi can sync from open() to close(), which is while the screen
+/** The phone on the Sync screen. One on the Wi-Fi can sync from open() to close(), which is while the screen
     shows: it gets every course and the titles deleted here, and sends back what is newer there (`merge`). */
 export function setupPhoneShare(hooks: {
   courses(): SharedCourses;

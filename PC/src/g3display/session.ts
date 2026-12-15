@@ -5,7 +5,7 @@ import {
   RecordReader, type BridgeMessage, type InfoMsg,
   OP_RECENTER, OP_QUIT, OP_HEADTRACK,
   encodeFrame, encodeControl,
-} from './wire';
+} from './wire.ts';
 
 export type HeadPose = { yaw: number; pitch: number; roll: number };
 
@@ -32,7 +32,11 @@ export class DisplaySession {
   feed(chunk: Uint8Array) {
     let messages: BridgeMessage[];
     try { messages = this.reader.feed(chunk); }
-    catch (e) { this.onStatus?.(`Protocol error: ${e instanceof Error ? e.message : e}`); return; }
+    catch (e) {
+      this.reader = new RecordReader();
+      this.onStatus?.(`Protocol error: ${e instanceof Error ? e.message : e}`);
+      return;
+    }
     for (const msg of messages) this.handle(msg);
   }
 

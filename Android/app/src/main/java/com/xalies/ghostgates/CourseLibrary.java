@@ -163,7 +163,7 @@ final class CourseLibrary {
             if (old == null) {
                 if (deletedAt(t.name) > theirs) continue; // deleted here since: the PC hears it below
             } else if (old.track.sameAs(t)) {
-                if (theirs >= changedAt(t.name)) { // only the PC's map place can differ
+                if (theirs >= changedAt(t.name)) { // map position or Race grouping can differ without a gate edit
                     if (!old.track.gogglesText().equals(t.gogglesText())) add(t, theirs);
                     else if (theirs != changedAt(t.name)) mark(t.name, theirs, false);
                 }
