@@ -5,7 +5,7 @@
 #   out\g3vidhook.so drone live video tap (H.265 on 127.0.0.1:43211), LD_PRELOAD into dji_media_server
 #   out\g3vid.sh     its launcher (on/off/status)
 #   out\ghostgates.sh      launcher that always restores DJI's services
-param([switch]$CaptureOnly)
+param([switch]$CaptureOnly, [string]$Version)
 
 $ErrorActionPreference = 'Stop'
 # the NDK: $env:GHOSTGATES_NDK, else the newest in the Android SDK ($env:ANDROID_SDK_ROOT / ANDROID_HOME, else the default)
@@ -20,11 +20,16 @@ $deps = if ($env:GHOSTGATES_DEPS) { $env:GHOSTGATES_DEPS } elseif (Test-Path "$h
 $libs = "$deps\g3libs"
 New-Item -ItemType Directory -Force "$here\out" | Out-Null
 if (-not $CaptureOnly) {
+    # A release tag or workflow override can differ from the source tree's version.
+    if (!$Version) { $Version = (Get-Content -LiteralPath "$here\..\PC\package.json" -Raw | ConvertFrom-Json).version }
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Expected a major.minor.patch goggles version.' }
+    # The NDK .cmd wrapper needs escaped quotes to pass a string literal to clang.
+    $versionFlag = '-DGG_VERSION=\"{0}\"' -f $Version
     $picture = "$here\wallpapers\ghostgates-avata-2.jpg"
     & "$here\tools\check_wallpaper.ps1" -Path $picture
     Copy-Item -LiteralPath $picture -Destination "$here\out\ghostgates-avata-2.jpg" -ErrorAction Stop
     foreach ($b in 'ghostgates_probe', 'ghostgates') {
-        $extra = if ($b -eq 'ghostgates') { "$here\src\ghostgates_core.c" } else { @() }
+        $extra = if ($b -eq 'ghostgates') { "$here\src\ghostgates_core.c", $versionFlag } else { @() }
         & $cc -O2 -Wall -std=c11 -D_GNU_SOURCE -o "$here\out\$b" "$here\src\$b.c" $extra `
             "$libs\libduml_hal.so" "$libs\libduml_fb.so" -lm "-Wl,--allow-shlib-undefined"
         if ($LASTEXITCODE) { throw "build $b failed ($LASTEXITCODE)" }

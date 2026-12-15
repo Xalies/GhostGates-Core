@@ -114,7 +114,7 @@ jobs:
           # libjpeg-turbo from source; DJI's two libraries as link-only stand-ins
           ./Goggles/tools/fetch_deps.ps1 -SkipLibs
           ./Goggles/tools/make_stub_libs.ps1
-          ./Goggles/build.ps1                # ghostgates, hooks, scripts, g3cap, g3display (for the Android app)
+          ./Goggles/build.ps1 -Version '${{ steps.version.outputs.name }}'  # stamp the renderer with the release version
           ./Goggles/build.ps1 -CaptureOnly   # g3cap-pc (for the PC app)
           Get-ChildItem Goggles/out | Format-Table Name, Length
 

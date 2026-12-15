@@ -46,6 +46,9 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+#ifndef GG_VERSION
+#define GG_VERSION "DEV"
+#endif
 #if defined(__GNUC__)
 #define FOR_ADDONS __attribute__((unused)) /* used by add-ons only: no warning in a build without them */
 #else
@@ -173,7 +176,11 @@ static const char *g_course;
 static char g_course_name[CORE_COURSE_NAME]; /* the title of the course in use ("# name:" in course.txt), or "" */
 /* the library course the gates came from and where it was laid out ("# from:" in course.txt); hash 0: none, or
    the pilot has changed the gates since */
-static struct { uint32_t hash; double lat, lon; float yaw; } g_from;
+typedef struct { uint32_t hash; double lat, lon; float yaw; } course_origin_t;
+static course_origin_t g_from;
+typedef struct { float bottom, top; } gate_limits_t;
+static void preview_limits(const char *line, gate_limits_t *limits);
+static unsigned race_preview_revision;
 static char g_best_path[300];
 static int g_course_pending; /* saved placement stays on disk until the pilot chooses a course or gate mode */
 static const char *const race_level_names[] = {"ORIGINAL", "EASY", "NORMAL", "ACE"};
@@ -214,39 +221,49 @@ static uint32_t saved_course_header(char name[CORE_COURSE_NAME]) {
     return hash;
 }
 
-static void course_load(void) {
-    FILE *f = fopen(g_course, "r");
-    g_ng = 0;
-    addons_course_clear();
-    if (!f) return;
+/* A non-null limits pointer reads into preview storage only. Leave the active
+   course, its features, and any add-on placement in progress alone. */
+static int course_read(gate_t *gates, int *route, course_origin_t *origin, char *name, gate_limits_t *limits) {
+    FILE *f = g_course ? fopen(g_course, "r") : NULL;
+    int count = 0;
+    name[0] = 0;
+    *origin = (course_origin_t){0};
+    *route = 0;
+    if (!f) return 0;
     char line[1024]; /* an add-on's line can be long (a list of points) */
-    g_course_name[0] = 0;
-    g_from.hash = 0;
-    g_p2p = 0;
-    while (g_ng < MAXG && fgets(line, sizeof(line), f)) {
+    while (count < MAXG && fgets(line, sizeof(line), f)) {
         gate_t g;
         if (!strncmp(line, "# name: ", 8)) {
-            snprintf(g_course_name, sizeof(g_course_name), "%s", line + 8);
-            g_course_name[strcspn(g_course_name, "\r\n")] = 0;
+            snprintf(name, CORE_COURSE_NAME, "%.*s", CORE_COURSE_NAME - 1, line + 8);
+            name[strcspn(name, "\r\n")] = 0;
             continue;
         }
-        if (!strncmp(line, "# route: point", 14)) { g_p2p = 1; continue; }
+        if (!strncmp(line, "# route: point", 14)) { *route = 1; continue; }
         if (!strncmp(line, "# from: ", 8)) {
             unsigned h;
-            if (sscanf(line + 8, "%x %lf %lf %f", &h, &g_from.lat, &g_from.lon, &g_from.yaw) == 4) g_from.hash = h;
+            if (sscanf(line + 8, "%x %lf %lf %f", &h, &origin->lat, &origin->lon, &origin->yaw) == 4) origin->hash = h;
             continue;
         }
         float size = 2 * GATE_HALF;
         char shape[16] = "";
-        if (line[0] == '#') { addons_course_line(line); continue; }
+        if (line[0] == '#') {
+            if (limits) preview_limits(line, limits);
+            else addons_course_line(line);
+            continue;
+        }
         if (sscanf(line, "%lf %lf %f %f %f %15s", &g.lat, &g.lon, &g.h, &g.hdg, &size, shape) < 4) continue;
         g.half = size > 1 && size < 30 ? size / 2 : GATE_HALF;
         g.ring = !strcmp(shape, "ring");
         g.rgb = line_rgb(line);
         g.hdg *= (float)M_PI / 180;
-        g_gates[g_ng++] = g;
+        gates[count++] = g;
     }
     fclose(f);
+    return count;
+}
+static void course_load(void) {
+    addons_course_clear();
+    g_ng = course_read(g_gates, &g_p2p, &g_from, g_course_name, NULL);
 }
 static void course_save(void) {
     FILE *f = fopen(g_course, "w");
@@ -695,6 +712,7 @@ typedef struct gg_addon {
                                                             Point at lat, lon (rad), its north at yaw: 1 if that
                                                             changed this one's lines */
     void (*gate_bounds)(float *floor_m, float *ceiling_m);
+    void (*preview_bounds)(const char *line, gate_limits_t *limits);
     void (*race_backup)(int save); /* temporarily use the edited variant's course features */
 } gg_addon;
 enum { MODE_FREE, MODE_TRAIN, MODE_RACE, MODE_RINGS, NCORE };
@@ -852,6 +870,7 @@ static void best_path(int d) {
 }
 
 static void race_reset(int forget_best) {
+    race_preview_revision++;
     best_path(g_difficulty);
     if (g_ng && !g_track) g_track = calloc(MAXTRACK, sizeof(tpt)), g_ghost = calloc(MAXTRACK, sizeof(tpt));
     g_next = 0, g_lap_on = 0, g_laps = 0, g_all_done = 0, g_ntrack = 0, g_last_lap = 0;
@@ -1059,16 +1078,20 @@ static uint32_t fnv(uint32_t h, const void *p, size_t n) {
 static void addons_track_begin(void);
 static int addons_track_line(const char *line);
 static int addons_track_lay(double lat, double lon, float yaw);
-static int track_read(const char *path, track_t *k) {
+static void preview_limits(const char *line, gate_limits_t *limits) {
+    for (int i = 0; i < g_naddon; i++)
+        if (g_addons[i]->preview_bounds) g_addons[i]->preview_bounds(line, limits);
+}
+static int track_parse(const char *path, track_t *k, gate_limits_t *limits) {
     memset(k, 0, sizeof(*k));
     FILE *f = fopen(path, "r");
     if (!f) return 0;
-    addons_track_begin();
+    if (!limits) addons_track_begin();
     char line[1024];
     while (fgets(line, sizeof(line), f)) {
         double la, lo;
         if (!strncmp(line, "# name: ", 8)) {
-            snprintf(k->name, sizeof(k->name), "%s", line + 8);
+            snprintf(k->name, sizeof(k->name), "%.*s", CORE_COURSE_NAME - 1, line + 8);
             k->name[strcspn(k->name, "\r\n")] = 0;
             continue;
         }
@@ -1079,7 +1102,12 @@ static int track_read(const char *path, track_t *k) {
         }
         float north, east, up, hdg, size = 2 * GATE_HALF;
         char shape[16] = "";
-        if (line[strspn(line, " \t")] == '#') { addons_track_line(line + strspn(line, " \t")); continue; }
+        const char *start = line + strspn(line, " \t");
+        if (*start == '#') {
+            if (limits) preview_limits(start, limits);
+            else addons_track_line(start);
+            continue;
+        }
         if (sscanf(line, " N %f %f %f %f %f %15s", &north, &east, &up, &hdg, &size, shape) < 4) continue;
         if (k->n == MAXG) { k->extra++; continue; }
         k->raw[k->n] = (traw){north, east, up, hdg, size, !strcmp(shape, "ring")};
@@ -1092,6 +1120,7 @@ static int track_read(const char *path, track_t *k) {
     if (!k->hash) k->hash = 1;
     return 1;
 }
+static int track_read(const char *path, track_t *k) { return track_parse(path, k, NULL); }
 /* the track's gates with its Home Point at lat, lon (rad) and its north at yaw; how many */
 static int track_gates(const track_t *k, double lat, double lon, float yaw, gate_t *out, int *skipped) {
     float cy = cosf(yaw), sy = sinf(yaw);
@@ -1286,6 +1315,7 @@ static void refresh_original(double t) {
 }
 
 static void core_refresh(double t) {
+    race_preview_revision++;
     int d = g_difficulty;
     if (d && run_on()) { g_refresh_at = t + 8; return; }
     race_original();
@@ -2695,6 +2725,7 @@ static int g_menu_difficulty;
 static int g_menu_sel, g_menu_mode, g_menu_laps = 3, g_quit_arm, g_quit, g_syncing;
 static int g_menu_opt[MAXMODE], g_menu_flag[MAXMODE]; /* what each mode's list and setting show */
 static int g_menu_area;
+#include "race_preview.h"
 #define MM (g_modes[g_menu_mode]) /* the mode the menu shows */
 static double g_menu_t, g_back_up_t = -10;
 
@@ -2732,7 +2763,7 @@ static int run_on(void) { return g_mode != MODE_FREE && (g_run == RUN_COUNT || g
 /* the second row belongs to the mode: laps, how the gates are flown (an add-on's), or the mode's own list; some modes have none */
 static int menu_has_opt(void) {
     switch (g_menu_mode) {
-    case MODE_RACE: return !ROUTE;
+    case MODE_RACE: return !race_preview()->route;
     case MODE_FREE: case MODE_TRAIN: return g_route && g_ng > 1;
     default: return MM->nopt > 0;
     }
@@ -2830,7 +2861,7 @@ static void menu_choose(double t) {
     if (g_menu_mode == MODE_RACE && (g_menu_sel == MI_MODE || g_menu_sel == MI_RACE_COURSE ||
                                     g_menu_sel == MI_OPT || g_menu_sel == MI_DIFFICULTY)) {
         /* Confirm the four Race controls together. Browsing and Back never place a course. */
-        if (g_lib_n) {
+        if (g_lib_n && race_preview()->root >= 0) {
             int root = race_library_root(g_lib_sel);
             if (root != g_lib_sel && (!g_ng || menu_course_out())) g_lib_moved = 1;
             g_lib_sel = root;
@@ -2994,12 +3025,16 @@ static void draw_menu(double t) {
         text_c(y0 + 88, 3, 0xE0FFFFFFu, "IT SWINGS AWAY EARLY: MORE.   5D PRESS: DONE");
         return;
     }
-    int x0 = W / 2 - 400, x1 = W / 2 + 400, y0 = 190, row = 62, n = 0;
+    const race_preview_t *preview = g_menu_mode == MODE_RACE ? race_preview() : NULL;
+    int centre = W / 2 - (preview ? (PREVIEW_W + 24) / 2 : 0);
+    int x0 = centre - 400, x1 = centre + 400, y0 = 190, row = 62, n = 0;
     for (int i = 0; i < MI_N; i++) n += menu_row(i);
     int y1 = y0 + 116 + n * row, y = y0 + 106;
     panel(x0, y0, x1, y1, PANEL_CUT, 0, 0xC80C1014u);
     panel(x0, y0, x1, y1, PANEL_CUT, 3, UI(0xC0));
-    text_c(y0 + 30, 5, 0xFFFFFFFFu, "GHOSTGATES");
+    text(x0 + 50, y0 + 30, 5, 0xFFFFFFFFu, "GHOSTGATES");
+    const char *version = g_naddon ? "V" GG_VERSION : "CORE V" GG_VERSION;
+    text(x1 - 50 - text_w(3, version), y0 + 39, 3, HUD_RAIL, version);
     for (int i = 0; i < MI_N; i++) {
         if (!menu_row(i)) continue;
         const char *l = "", *v = 0; /* the row's name, and what is picked in it */
@@ -3024,11 +3059,11 @@ static void draw_menu(double t) {
             break;
         case MI_RACE_COURSE: case MI_COURSE: {
             l = "COURSE", pick = g_lib_n > 0;
-            if (i == MI_RACE_COURSE && g_ng && !g_from.hash && !g_lib_moved && !g_start_course[0]) { v = "MY GATES"; break; }
-            if (!g_lib_n) { v = "NONE"; break; }
-            int shown = i == MI_RACE_COURSE ? race_library_root(g_lib_sel) : g_lib_sel;
+            int shown = i == MI_RACE_COURSE ? preview->root : g_lib_n ? g_lib_sel : -1;
+            const char *title = shown >= 0 ? g_lib_name[shown] : preview ? preview->name : "";
+            if (!title[0]) { v = "NONE"; break; }
             int k = 0; /* upper case, cut to fit the row */
-            for (const char *p = g_lib_name[shown]; *p && k < (int)sizeof(nm) - 1; p++) nm[k++] = *p >= 'a' && *p <= 'z' ? *p - 32 : *p;
+            for (const char *p = title; *p && k < (int)sizeof(nm) - 1; p++) nm[k++] = *p >= 'a' && *p <= 'z' ? *p - 32 : *p;
             nm[k] = 0;
             while (k > 1 && text_w(5, nm) > x1 - x0 - 380) { nm[--k] = 0; nm[k - 1] = '.'; }
             v = nm;
@@ -3051,6 +3086,7 @@ static void draw_menu(double t) {
         }
         y += row;
     }
+    if (preview) draw_race_preview(preview, x1 + 24, y0);
     if (g_menu_sel == MI_DIFFICULTY) return;
     const char *oh = g_menu_sel == MI_OPT && MM->nopt && MM->opt_help ? MM->opt_help(g_menu_opt[g_menu_mode]) : 0;
     const char *h = g_menu_sel == MI_MODE ? MM->help

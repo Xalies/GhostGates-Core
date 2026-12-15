@@ -4,6 +4,7 @@ static gate_t race_base[MAXG];
 static int race_base_n, race_base_route, race_custom;
 
 static void race_scan_library(void) {
+    race_preview_revision++;
     g_lib_n = core_courses ? core_courses(g_lib_name, g_lib_path, CORE_MAXCOURSES) : 0;
     race_library_build();
 }
@@ -16,6 +17,15 @@ static void race_original(void) {
         for (int i = 0; i < g_naddon; i++) if (g_addons[i]->race_backup) g_addons[i]->race_backup(0);
     g_difficulty = 0;
     race_reset(0);
+}
+
+static uint32_t race_dimensions_hash(const gate_t *gates, int count) {
+    uint32_t hash = 2166136261u;
+    for (int i = 0; i < count; i++) {
+        int dimensions[] = {lroundf(gates[i].h * 10), lroundf(gates[i].half * 20), gates[i].ring};
+        hash = fnv(hash, dimensions, sizeof(dimensions));
+    }
+    return hash ? hash : 1;
 }
 
 static int race_apply_level(double t, int level) {
@@ -64,11 +74,7 @@ static int race_apply_level(double t, int level) {
         }
         /* The base identity already changes on a new course. Include generated
            dimensions in case a height limit or the editor algorithm changes. */
-        hash = 2166136261u;
-        for (int i = 0; i < g_ng; i++) {
-            int dimensions[] = {lroundf(g_gates[i].h * 10), lroundf(g_gates[i].half * 20), g_gates[i].ring};
-            hash = fnv(hash, dimensions, sizeof(dimensions));
-        }
+        hash = race_dimensions_hash(g_gates, g_ng);
     }
     g_difficulty = level;
     if (!hash) hash = 1;

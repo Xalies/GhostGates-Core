@@ -6,8 +6,8 @@
 static double variant_unit(double x) { return fmin(1, fmax(0, x)); }
 static double variant_tightness(double d) { return variant_unit((45 - d) / 37); }
 
-static int race_variant(gate_t *out, const gate_t *src, int n, int closes, int difficulty,
-                        float floor_m, float ceiling_m) {
+static int race_variant_at(gate_t *out, const gate_t *src, int n, int closes, int difficulty,
+                           float floor_m, float ceiling_m, const course_origin_t *origin) {
     static const struct { double min, max, amplitude, grade, rings; } profiles[] = {
         {7, 10, 1.5, 0.07, 0.2}, /* Easy */
         {5,  7, 4.0, 0.15, 0.5}, /* Normal */
@@ -23,8 +23,8 @@ static int race_variant(gate_t *out, const gate_t *src, int n, int closes, int d
 
     /* Undo the placement rotation and round to the saved track precision. This
        keeps equal approaches tied even after a lat/lon round trip. */
-    double lat = g_from.hash ? g_from.lat : src[0].lat, lon = g_from.hash ? g_from.lon : src[0].lon;
-    double yaw = g_from.hash ? g_from.yaw : 0, cy = cos(yaw), sy = sin(yaw), scale = EARTH_R * cos(lat);
+    double lat = origin->hash ? origin->lat : src[0].lat, lon = origin->hash ? origin->lon : src[0].lon;
+    double yaw = origin->hash ? origin->yaw : 0, cy = cos(yaw), sy = sin(yaw), scale = EARTH_R * cos(lat);
     struct {
         double x, y, at, distance, bearing, turn, alignment, pressure, offset;
         int size, low, high, height;
@@ -108,4 +108,9 @@ static int race_variant(gate_t *out, const gate_t *src, int n, int closes, int d
         out[i].rgb = colours[(int)fmin(3, floor(score / 25))];
     }
     return 1;
+}
+
+static int race_variant(gate_t *out, const gate_t *src, int n, int closes, int difficulty,
+                        float floor_m, float ceiling_m) {
+    return race_variant_at(out, src, n, closes, difficulty, floor_m, ceiling_m, &g_from);
 }
